@@ -4,7 +4,7 @@ import {
   UserMinus, Video, ZoomIn, ZoomOut
 } from 'lucide-react';
 
-const separatedBehaviors = new Set(['separated', 'isolated', 'straying', 'strayed', 'tách đàn']);
+const separatedBehaviors = new Set(['separation', 'separated', 'isolated', 'straying', 'strayed', 'tách đàn']);
 
 function normalizeBehavior(behavior) {
   return String(behavior ?? '').trim().toLocaleLowerCase('vi');
@@ -22,7 +22,7 @@ function getChickenStats(flockData) {
 
   return {
     total: totalCount,
-    normal: Math.max(totalCount - standingCount, 0),
+    normal: Math.max(totalCount - standingCount - separatedCount, 0),
     standing: standingCount,
     separated: separatedCount
   };
