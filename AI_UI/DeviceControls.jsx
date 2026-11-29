@@ -17,10 +17,14 @@ export default function DeviceControls({
   rules,
   fanOn,
   setFanOn,
+  fanPower,
+  onFanPowerChange,
   windowPercent,
   onWindowPositionChange,
   heaterOn,
   setHeaterOn,
+  heaterPower,
+  onHeaterPowerChange,
   mistOn,
   setMistOn,
   lightOn,
@@ -39,10 +43,15 @@ export default function DeviceControls({
 
   const persistDevice = async (record) => {
     try {
-      await saveRecord('devices', record.id, { ...record, updatedAt: new Date().toISOString() });
-      setSaveMessage('Đã lưu trạng thái thiết bị.');
-    } catch {
-      setSaveMessage('Không lưu được trạng thái thiết bị vào Firestore.');
+      const result = await saveRecord('devices', record.id, {
+        ...record,
+        updatedAt: new Date().toISOString()
+      });
+      setSaveMessage(result.control_error
+        ? `Đã lưu Firestore nhưng ESP32 chưa nhận lệnh: ${result.control_error}`
+        : 'Đã lưu trạng thái thiết bị.');
+    } catch (error) {
+      setSaveMessage(`Không lưu được trạng thái thiết bị vào Firestore: ${error.message}`);
     }
   };
 
@@ -69,11 +78,12 @@ export default function DeviceControls({
             accent="cyan"
             enabled={fanOn}
             onChange={setFanOn}
-            stateText={fanOn ? 'Đang bật' : 'Đang tắt'}
-            detail="Điều khiển thủ công hoặc theo luật cảm biến"
+            stateText={fanOn ? `Đang chạy · ${fanPower}%` : 'Đang tắt · 0%'}
+            detail="Điều chỉnh PWM thủ công hoặc theo luật/lịch"
             deviceIds={['FAN_01']}
             rules={rules}
             onPersist={persistDevice}
+            powerControl={{ value: fanPower, onChange: onFanPowerChange }}
           />
           <DeviceCard
             title="Đèn sưởi hồng ngoại"
@@ -82,11 +92,12 @@ export default function DeviceControls({
             accent="amber"
             enabled={heaterOn}
             onChange={setHeaterOn}
-            stateText={heaterOn ? 'Đang bật' : 'Đang tắt'}
-            detail="Có thể cài theo nhiệt độ hoặc lịch trong Quy tắc tự động"
+            stateText={heaterOn ? `Đang sưởi · ${heaterPower}%` : 'Đang tắt · 0%'}
+            detail="Điều chỉnh PWM thủ công hoặc theo luật/lịch"
             deviceIds={['HEATER_01']}
             rules={rules}
             onPersist={persistDevice}
+            powerControl={{ value: heaterPower, onChange: onHeaterPowerChange }}
           />
           <DeviceCard
             title="Máy bơm phun sương làm mát"
@@ -182,6 +193,10 @@ export default function DeviceControls({
                 const condition = rule.type === 'SENSOR'
                   ? `${rule.sensorType} ${rule.operator} ${rule.thresholdValue} ${rule.unit}`
                   : `${rule.time}${rule.offTime && rule.targetAction === 'ON' ? ` → ${rule.offTime}` : ''} · ${rule.days?.join(', ') || 'Mỗi ngày'}`;
+                const pwmLevel = ['FAN_01', 'HEATER_01'].includes(rule.targetDeviceId)
+                  && (rule.targetAction === 'ON' || rule.type === 'SENSOR')
+                  ? ` · PWM ${Number(rule.targetPowerPercent ?? 100)}%`
+                  : '';
                 const RuleIcon = rule.type === 'SENSOR' ? Thermometer : CalendarClock;
                 return (
                   <div key={rule.id} className="grid grid-cols-1 gap-3 px-5 py-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-center">
@@ -197,7 +212,7 @@ export default function DeviceControls({
                       <span className="truncate">{condition}</span>
                     </div>
                     <span className={`text-xs font-semibold ${rule.enabled ? 'text-emerald-300' : 'text-slate-500'}`}>
-                      {rule.enabled ? 'Đang bật' : 'Đang tắt'} · {rule.targetAction === 'ON' ? 'Bật' : 'Tắt'} thiết bị
+                      {rule.enabled ? 'Đang bật' : 'Đang tắt'} · {rule.targetAction === 'ON' ? 'Bật' : 'Tắt'} thiết bị{pwmLevel}
                     </span>
                   </div>
                 );
@@ -212,7 +227,7 @@ export default function DeviceControls({
   );
 }
 
-function DeviceCard({ title, subtitle, icon: Icon, accent, enabled, onChange, onToggle, stateText, detail, deviceIds, rules, onPersist, actionOptions, selectedActionValue, onActionSelect, actionDisabled, actionStatus, positionControl }) {
+function DeviceCard({ title, subtitle, icon: Icon, accent, enabled, onChange, onToggle, stateText, detail, deviceIds, rules, onPersist, actionOptions, selectedActionValue, onActionSelect, actionDisabled, actionStatus, positionControl, powerControl }) {
   const accents = {
     cyan: 'border-cyan-500/20 bg-cyan-500/10 text-cyan-300',
     blue: 'border-blue-500/20 bg-blue-500/10 text-blue-300',
@@ -220,6 +235,15 @@ function DeviceCard({ title, subtitle, icon: Icon, accent, enabled, onChange, on
   };
   const attachedRules = rules.filter((rule) => deviceIds.includes(rule.targetDeviceId));
   const automaticRule = attachedRules.find((rule) => rule.enabled);
+  const powerSaveTimerRef = React.useRef(null);
+
+  React.useEffect(() => () => window.clearTimeout(powerSaveTimerRef.current), []);
+
+  const handlePowerChange = (value) => {
+    const nextRecord = powerControl.onChange(value);
+    window.clearTimeout(powerSaveTimerRef.current);
+    powerSaveTimerRef.current = window.setTimeout(() => onPersist(nextRecord), 300);
+  };
 
   return (
     <article className="flex min-h-48 flex-col justify-between rounded-2xl border border-slate-700/60 bg-[#1e293b] p-5 shadow-lg">
@@ -231,9 +255,9 @@ function DeviceCard({ title, subtitle, icon: Icon, accent, enabled, onChange, on
             <p className="mt-0.5 truncate text-xs text-slate-400">{subtitle}</p>
           </div>
         </div>
-        {positionControl ? (
+        {positionControl || powerControl ? (
           <span className="shrink-0 rounded-md border border-blue-500/30 bg-blue-500/10 px-2.5 py-1 text-xs font-semibold text-blue-200">
-            {positionControl.value}%
+            {(positionControl || powerControl).value}%
           </span>
         ) : <label className="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center" title={`Bật/tắt ${title}`}>
           <input type="checkbox" className="peer sr-only" checked={enabled} onChange={(event) => {
@@ -273,6 +297,28 @@ function DeviceCard({ title, subtitle, icon: Icon, accent, enabled, onChange, on
                 {option.label}<span className="ml-1 text-[10px] opacity-75">{option.value}%</span>
               </button>
             ))}
+          </div>
+        </fieldset>
+      )}
+      {powerControl && (
+        <fieldset className="mt-4">
+          <div className="mb-2 flex items-center justify-between">
+            <legend className="text-xs font-semibold text-slate-300">Mức công suất PWM</legend>
+            <span className="text-xs font-semibold text-cyan-200">{powerControl.value}%</span>
+          </div>
+          <input
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            value={powerControl.value}
+            onChange={(event) => handlePowerChange(Number(event.target.value))}
+            className="h-2 w-full cursor-pointer accent-cyan-500"
+            aria-label={`Mức công suất PWM ${title}`}
+          />
+          <div className="mt-1 flex justify-between text-[10px] text-slate-500">
+            <span>0% · Tắt</span>
+            <span>100%</span>
           </div>
         </fieldset>
       )}

@@ -174,6 +174,31 @@ export default function App() {
     deviceRecordsRef.current.set(deviceId, { ...existingRecord, id: deviceId, deviceId, enabled });
   };
 
+  const handlePwmPowerChange = (deviceId, power) => {
+    const enabled = power > 0;
+    const powerSetters = {
+      FAN_01: setFanPower,
+      HEATER_01: setHeaterPower
+    };
+    powerSetters[deviceId]?.(power);
+    setDeviceState(deviceId, enabled);
+
+    const catalogDevice = DEVICE_CATALOG.find((device) => device.id === deviceId);
+    const nextRecord = {
+      ...(deviceRecordsRef.current.get(deviceId) || {}),
+      id: deviceId,
+      deviceId,
+      name: catalogDevice?.name || deviceId,
+      enabled,
+      power,
+      stateText: enabled ? `Đang chạy · ${power}%` : 'Đang tắt · 0%',
+      updatedAt: new Date().toISOString(),
+      controlSource: 'manual'
+    };
+    deviceRecordsRef.current.set(deviceId, nextRecord);
+    return nextRecord;
+  };
+
   const handleWindowPositionChange = (power) => {
     setWindowPercent(power);
     const existingRecord = deviceRecordsRef.current.get('WINDOW_01') || {};
@@ -206,8 +231,10 @@ export default function App() {
   
   // Actuators State
   const [fanOn, setFanOn] = useState(false);
+  const [fanPower, setFanPower] = useState(0);
   const [windowPercent, setWindowPercent] = useState(0);
   const [heaterOn, setHeaterOn] = useState(false);
+  const [heaterPower, setHeaterPower] = useState(0);
   const [mistOn, setMistOn] = useState(false);
   const [lightOn, setLightOn] = useState(false);
   const [feederOn, setFeederOn] = useState(false);
@@ -463,13 +490,25 @@ export default function App() {
         const byId = new Map(devices.map((device) => [device.deviceId || device.id, device]));
         deviceRecordsRef.current = byId;
         setDevices(devices);
-        if (byId.has('FAN_01')) setFanOn(Boolean(byId.get('FAN_01').enabled));
+        if (byId.has('FAN_01')) {
+          const fanRecord = byId.get('FAN_01');
+          const savedPower = Number(fanRecord.power ?? (fanRecord.enabled ? 100 : 0));
+          const power = Number.isFinite(savedPower) ? Math.min(100, Math.max(0, savedPower)) : 0;
+          setFanPower(power);
+          setFanOn(Boolean(fanRecord.enabled && power > 0));
+        }
         if (byId.has('WINDOW_01')) {
           const windowRecord = byId.get('WINDOW_01');
           const savedPosition = Number(windowRecord.positionPercent ?? windowRecord.power);
           setWindowPercent(Number.isFinite(savedPosition) ? savedPosition : (windowRecord.enabled ? 100 : 0));
         }
-        if (byId.has('HEATER_01')) setHeaterOn(Boolean(byId.get('HEATER_01').enabled));
+        if (byId.has('HEATER_01')) {
+          const heaterRecord = byId.get('HEATER_01');
+          const savedPower = Number(heaterRecord.power ?? (heaterRecord.enabled ? 100 : 0));
+          const power = Number.isFinite(savedPower) ? Math.min(100, Math.max(0, savedPower)) : 0;
+          setHeaterPower(power);
+          setHeaterOn(Boolean(heaterRecord.enabled && power > 0));
+        }
         if (byId.has('MIST_01')) setMistOn(Boolean(byId.get('MIST_01').enabled));
         if (byId.has('LIGHT_01')) setLightOn(Boolean(byId.get('LIGHT_01').enabled));
         if (byId.has('FEEDER_01')) setFeederOn(Boolean(byId.get('FEEDER_01').enabled));
@@ -523,6 +562,7 @@ export default function App() {
       let scheduledOff = false;
       let windowOffConditionMet = false;
       const deviceId = rule.targetDeviceId;
+      const isPwmDevice = deviceId === 'FAN_01' || deviceId === 'HEATER_01';
       if (rule.type === 'SENSOR') {
         const field = sensorFields[rule.sensorType];
         const comparator = compare[rule.operator];
@@ -573,7 +613,8 @@ export default function App() {
         const targetPower = deviceId === 'WINDOW_01'
           ? (targetEnabled ? Number(rule.targetPositionPercent ?? 100) : 0)
           : undefined;
-        desiredState = deviceId === 'WINDOW_01' ? targetPower : targetEnabled;
+        const pwmPower = targetEnabled ? Number(rule.targetPowerPercent ?? 100) : 0;
+        desiredState = deviceId === 'WINDOW_01' ? targetPower : isPwmDevice ? pwmPower : targetEnabled;
       }
 
       if (desiredStates.has(deviceId) && desiredStates.get(deviceId) !== desiredState) {
@@ -586,6 +627,7 @@ export default function App() {
     triggeredRules.forEach((rule) => {
       if (conflictingDevices.has(rule.targetDeviceId)) return;
       const catalogDevice = DEVICE_CATALOG.find((device) => device.id === rule.targetDeviceId);
+      const isPwmDevice = rule.targetDeviceId === 'FAN_01' || rule.targetDeviceId === 'HEATER_01';
       const sensorField = sensorFields[rule.sensorType];
       const condition = rule.type === 'SENSOR'
         ? `${rule.sensorType} ${rule.operator} ${rule.thresholdValue} ${rule.unit || ''}`.trim()
@@ -599,8 +641,8 @@ export default function App() {
         title: `Đã kích hoạt quy tắc "${rule.name}"`,
         subtitle: `Điều kiện thỏa mãn: ${condition}`,
         description: rule.type === 'SENSOR'
-          ? `Giá trị cảm biến ${rule.sensorType} hiện tại là ${sensors[sensorField]} ${rule.unit || ''}. Đã bật thiết bị ${catalogDevice?.name || rule.targetDeviceId}.`.trim()
-          : `Đã đến lịch ${condition}. Thiết bị ${catalogDevice?.name || rule.targetDeviceId} được bật.`,
+          ? `Giá trị cảm biến ${rule.sensorType} hiện tại là ${sensors[sensorField]} ${rule.unit || ''}. Đã bật thiết bị ${catalogDevice?.name || rule.targetDeviceId}${isPwmDevice ? ` ở mức ${Number(rule.targetPowerPercent ?? 100)}%` : ''}.`.trim()
+          : `Đã đến lịch ${condition}. Thiết bị ${catalogDevice?.name || rule.targetDeviceId} được bật${isPwmDevice ? ` ở mức ${Number(rule.targetPowerPercent ?? 100)}%` : ''}.`,
         device: catalogDevice?.name || rule.targetDeviceId,
         actionState: 'Bật (ON)',
         ruleId: rule.id,
@@ -617,14 +659,16 @@ export default function App() {
     desiredStates.forEach((desiredState, deviceId) => {
       if (conflictingDevices.has(deviceId)) return;
       const isWindow = deviceId === 'WINDOW_01';
-      const targetPower = isWindow ? desiredState : undefined;
-      const enabled = isWindow ? targetPower > 0 : desiredState;
+      const isPwmDevice = deviceId === 'FAN_01' || deviceId === 'HEATER_01';
+      const targetPower = isWindow || isPwmDevice ? desiredState : undefined;
+      const enabled = isWindow || isPwmDevice ? targetPower > 0 : desiredState;
       const pendingState = pendingAutomationRef.current.get(deviceId);
       const currentRecord = deviceRecordsRef.current.get(deviceId);
       if (pendingState !== undefined || (
         currentRecord
         && currentRecord.enabled === enabled
-        && (!isWindow || Number(currentRecord.positionPercent ?? currentRecord.power) === targetPower)
+        && (!(isWindow || isPwmDevice)
+          || Number(isWindow ? currentRecord.positionPercent ?? currentRecord.power : currentRecord.power) === targetPower)
       )) return;
 
       pendingAutomationRef.current.set(deviceId, enabled);
@@ -635,19 +679,26 @@ export default function App() {
         deviceId,
         name: currentRecord?.name || catalogDevice?.name || deviceId,
         enabled,
-        ...(isWindow ? {
+        ...((isWindow || isPwmDevice) ? {
           power: targetPower,
-          positionPercent: targetPower,
-          stateText: targetPower === 0 ? 'Đóng · 0%' : `Mở · ${targetPower}%`
+          ...(isWindow ? { positionPercent: targetPower } : {}),
+          stateText: isWindow
+            ? targetPower === 0 ? 'Đóng · 0%' : `Mở · ${targetPower}%`
+            : targetPower === 0 ? 'Đang tắt · 0%' : `Đang chạy · ${targetPower}%`
         } : { stateText: enabled ? 'Đang bật' : 'Đang tắt' }),
         updatedAt: new Date().toISOString(),
         controlSource: 'automation'
       };
 
       saveRecord('devices', deviceId, nextRecord)
-        .then(() => {
+        .then((result) => {
+          if (result.control_error) {
+            console.warn(`Device state saved, but ESP32 command failed for ${deviceId}: ${result.control_error}`);
+          }
           deviceRecordsRef.current.set(deviceId, nextRecord);
           setDeviceState(deviceId, enabled);
+          if (deviceId === 'FAN_01') setFanPower(targetPower);
+          if (deviceId === 'HEATER_01') setHeaterPower(targetPower);
           setDevices((current) => [
             ...current.filter((device) => (device.deviceId || device.id) !== deviceId),
             nextRecord
@@ -776,11 +827,14 @@ export default function App() {
     deviceRecordsRef.current.set('FEEDER_01', nextRecord);
 
     const save = feedSaveQueueRef.current.then(async () => {
-      await saveRecord('devices', 'FEEDER_01', nextRecord);
+      const result = await saveRecord('devices', 'FEEDER_01', nextRecord);
       setDevices((current) => [
         ...current.filter((device) => (device.deviceId || device.id) !== 'FEEDER_01'),
         nextRecord
       ]);
+      if (result.control_error) {
+        setFeedMessage(`Đã lưu trạng thái vào Firestore nhưng ESP32 chưa nhận lệnh: ${result.control_error}`);
+      }
     }).catch((error) => {
       setFeedMessage(`Không lưu được trạng thái máng cám vào Firestore: ${error.message}`);
     });
@@ -875,7 +929,7 @@ export default function App() {
   }
   if (activePage === 'devices') {
     return <PageShell activePage={activePage} onNavigate={setActivePage}>
-      <DeviceControls rules={automationRules} fanOn={fanOn} setFanOn={(enabled) => handleManualDeviceChange('FAN_01', enabled)} windowPercent={windowPercent} onWindowPositionChange={handleWindowPositionChange} heaterOn={heaterOn} setHeaterOn={(enabled) => handleManualDeviceChange('HEATER_01', enabled)} mistOn={mistOn} setMistOn={(enabled) => handleManualDeviceChange('MIST_01', enabled)} lightOn={lightOn} setLightOn={(enabled) => handleManualDeviceChange('LIGHT_01', enabled)} feederOn={feederOn} onDispenseFeed={dispenseFeed} onStopDispenseFeed={stopFeedDispensing} feedDispensing={feedDispensing} feedMessage={feedMessage} onNavigate={setActivePage} />
+      <DeviceControls rules={automationRules} fanOn={fanOn} setFanOn={(enabled) => handleManualDeviceChange('FAN_01', enabled)} fanPower={fanPower} onFanPowerChange={(power) => handlePwmPowerChange('FAN_01', power)} windowPercent={windowPercent} onWindowPositionChange={handleWindowPositionChange} heaterOn={heaterOn} setHeaterOn={(enabled) => handleManualDeviceChange('HEATER_01', enabled)} heaterPower={heaterPower} onHeaterPowerChange={(power) => handlePwmPowerChange('HEATER_01', power)} mistOn={mistOn} setMistOn={(enabled) => handleManualDeviceChange('MIST_01', enabled)} lightOn={lightOn} setLightOn={(enabled) => handleManualDeviceChange('LIGHT_01', enabled)} feederOn={feederOn} onDispenseFeed={dispenseFeed} onStopDispenseFeed={stopFeedDispensing} feedDispensing={feedDispensing} feedMessage={feedMessage} onNavigate={setActivePage} />
     </PageShell>;
   }
   if (activePage === 'ai-analysis') {
