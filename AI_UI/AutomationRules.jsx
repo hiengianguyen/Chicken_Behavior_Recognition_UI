@@ -10,7 +10,7 @@ const weekdays = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
 const emptyForm = () => ({
   name: '', type: 'SENSOR', sensorType: 'TEMP', operator: '>',
   thresholdValue: '30', time: '08:00', offTime: '20:00', days: [...weekdays],
-  targetDeviceId: 'FAN_01', targetAction: 'ON', targetPositionPercent: 100,
+  targetDeviceId: 'FAN_01', targetAction: 'ON', targetPositionPercent: 100, targetPowerPercent: 100,
   offSensorType: 'TEMP', offOperator: '<', offThresholdValue: '28', sendNotification: true
 });
 
@@ -53,6 +53,7 @@ export default function AutomationRules({ rules, setRules }) {
       thresholdValue: String(rule.thresholdValue ?? 30),
       offThresholdValue: String(rule.offThresholdValue ?? 28),
       targetPositionPercent: Number(rule.targetPositionPercent ?? 100),
+      targetPowerPercent: Number(rule.targetPowerPercent ?? 100),
       days: rule.days ? [...rule.days] : [...weekdays]
     });
     setEditingId(rule.id);
@@ -71,6 +72,7 @@ export default function AutomationRules({ rules, setRules }) {
         thresholdValue: Number(form.thresholdValue),
         offThresholdValue: Number(form.offThresholdValue),
         targetPositionPercent: Number(form.targetPositionPercent),
+        targetPowerPercent: Number(form.targetPowerPercent),
         unit
       };
       setRules((current) => current.map((rule) => rule.id === editingId ? savedRule : rule));
@@ -83,6 +85,7 @@ export default function AutomationRules({ rules, setRules }) {
         thresholdValue: Number(form.thresholdValue),
         offThresholdValue: Number(form.offThresholdValue),
         targetPositionPercent: Number(form.targetPositionPercent),
+        targetPowerPercent: Number(form.targetPowerPercent),
         unit,
         lastTriggered: 'Chưa kích hoạt',
         triggerCount: 0
@@ -308,11 +311,27 @@ export default function AutomationRules({ rules, setRules }) {
                     type="range"
                     min="5"
                     max="100"
-                    step="5"
+                    step="1"
                     value={form.targetPositionPercent}
                     onChange={(event) => updateForm('targetPositionPercent', Number(event.target.value))}
                     className="h-2 w-full cursor-pointer accent-emerald-500"
                     aria-label="Độ mở cửa gió khi bật, phần trăm"
+                  />
+                </Field>
+              )}
+
+              {['FAN_01', 'HEATER_01'].includes(form.targetDeviceId)
+                && (form.targetAction === 'ON' || form.type === 'SENSOR') && (
+                <Field label={`Mức PWM khi thiết bị chạy: ${form.targetPowerPercent}%`}>
+                  <input
+                    type="range"
+                    min="5"
+                    max="100"
+                    step="5"
+                    value={form.targetPowerPercent}
+                    onChange={(event) => updateForm('targetPowerPercent', Number(event.target.value))}
+                    className="h-2 w-full cursor-pointer accent-cyan-500"
+                    aria-label="Mức công suất PWM khi bật, phần trăm"
                   />
                 </Field>
               )}
@@ -451,6 +470,9 @@ function RuleCard({ rule, onToggle, onEdit, onDelete }) {
           <p className={`mt-0.5 text-xs font-semibold ${rule.targetAction === 'ON' ? 'text-emerald-300' : 'text-rose-300'}`}>
             {rule.targetAction === 'ON' ? 'Bật thiết bị' : 'Tắt thiết bị'}
             {rule.targetDeviceId === 'WINDOW_01' && rule.targetAction === 'ON' && ` · Mở ${Number(rule.targetPositionPercent ?? 100)}%`}
+            {['FAN_01', 'HEATER_01'].includes(rule.targetDeviceId)
+              && (rule.targetAction === 'ON' || rule.type === 'SENSOR')
+              && ` · PWM ${Number(rule.targetPowerPercent ?? 100)}%`}
             {rule.sendNotification && <span className="ml-2 inline-flex items-center gap-1 font-normal text-slate-500"><Bell className="h-3 w-3" /> Có thông báo</span>}
           </p>
         </div>
