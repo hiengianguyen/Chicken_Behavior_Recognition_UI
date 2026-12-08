@@ -50,3 +50,7 @@ export function classifySensorNotification(sensor) {
     body: JSON.stringify(sensor)
   });
 }
+
+export function sendTestEmail() {
+  return requestJson('/notifications/test-email', { method: 'POST' });
+}

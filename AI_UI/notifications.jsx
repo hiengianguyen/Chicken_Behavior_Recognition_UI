@@ -1,57 +1,37 @@
 
     import { useState, useEffect, useMemo, useCallback } from 'react';
-    import { LoaderCircle, Thermometer } from 'lucide-react';
     import ToastContainer from './ToastContainer.jsx';
-    import { fetchCollection, fetchLatestSensor, removeRecord, saveRecord, classifySensorNotification } from '../src/api.js';
-
-    const playAlertSound = (type = 'info', enabled = true) => {
-      if (!enabled) return;
-      try {
-        const AudioContext = window.AudioContext || window.webkitAudioContext;
-        if (!AudioContext) return;
-        const ctx = new AudioContext();
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-
-        let freq = 520;
-        if (type === 'critical') freq = 880;
-        if (type === 'warning') freq = 650;
-
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(freq, ctx.currentTime);
-        gain.gain.setValueAtTime(0.15, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
-
-        osc.start();
-        osc.stop(ctx.currentTime + 0.35);
-      } catch (e) {
-        console.log('Audio Context error or restricted', e);
-      }
-    };
+    import { fetchCollection, removeRecord, saveRecord, sendTestEmail as requestTestEmail } from '../src/api.js';
 
     export default function NotificationCenter() {
       const [notifications, setNotifications] = useState([]);
       const [currentTab, setCurrentTab] = useState('all');
       const [searchQuery, setSearchQuery] = useState('');
-      const [soundEnabled, setSoundEnabled] = useState(true);
       
       const [selectedAiItem, setSelectedAiItem] = useState(null);
       const [showClearConfirmModal, setShowClearConfirmModal] = useState(false);
       const [toasts, setToasts] = useState([]);
       const [storageMessage, setStorageMessage] = useState('');
-      const [isClassifying, setIsClassifying] = useState(false);
+      const [pushMessage, setPushMessage] = useState('');
+      const [isSendingTestNotification, setIsSendingTestNotification] = useState(false);
+      const [emailMessage, setEmailMessage] = useState('');
+      const [isSendingTestEmail, setIsSendingTestEmail] = useState(false);
 
       useEffect(() => {
         let active = true;
+        let loadErrorReported = false;
         const loadNotifications = async () => {
           try {
             const items = await fetchCollection('notifications');
-            if (active) setNotifications(items);
-          } catch {
-            if (active) setStorageMessage('Không kết nối được API; chưa thể tải thông báo từ cơ sở dữ liệu.');
+            if (active) {
+              loadErrorReported = false;
+              setNotifications(items);
+            }
+          } catch (error) {
+            if (active && !loadErrorReported) {
+              console.error('Could not load notifications from API', error);
+              loadErrorReported = true;
+            }
           }
         };
 
@@ -73,62 +53,95 @@
         }, 4500);
       }, []);
 
-      const checkCurrentSensors = async () => {
-        setIsClassifying(true);
+      const dismissToast = (toastId) => {
+        setToasts((currentToasts) => currentToasts.filter((toast) => toast.toastId !== toastId));
+      };
+
+      const sendTestNotification = async () => {
+        const isIosDevice = /iPad|iPhone|iPod/.test(navigator.userAgent)
+          || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        const isAndroidDevice = /Android/i.test(navigator.userAgent);
+        const isStandalone = navigator.standalone === true
+          || window.matchMedia('(display-mode: standalone)').matches;
+
+        if (isIosDevice && !isStandalone) {
+          setPushMessage('Trên iPhone/iPad, đây phải là PWA chứ không phải dấu trang: mở bằng Safari → Chia sẻ → Thêm vào Màn hình chính (bật “Mở dưới dạng ứng dụng web” nếu có), rồi mở biểu tượng mới. Yêu cầu iOS/iPadOS 16.4+ và HTTPS.');
+          return;
+        }
+
+        if (!window.isSecureContext) {
+          setPushMessage('Thông báo cần kết nối HTTPS bảo mật. Trên điện thoại, hãy mở địa chỉ HTTPS và cài đặt/tin cậy chứng chỉ của máy chủ.');
+          return;
+        }
+
+        if (!('Notification' in window)) {
+          setPushMessage('Trình duyệt này không hỗ trợ thông báo web. Hãy thử mở ứng dụng bằng Chrome trên Android.');
+          return;
+        }
+
+        if (!('serviceWorker' in navigator)) {
+          setPushMessage('Trình duyệt này không hỗ trợ service worker cần thiết để hiển thị thông báo. Hãy thử Chrome trên Android.');
+          return;
+        }
+
+        setIsSendingTestNotification(true);
+        setPushMessage('');
         try {
-          const [sensorPayload, settings] = await Promise.all([
-            fetchLatestSensor(),
-            fetchCollection('settings')
-          ]);
-          if (!sensorPayload.ready || !sensorPayload.data) {
-            setStorageMessage('Chưa nhận được mẫu cảm biến mới từ Arduino.');
+          let permission = Notification.permission;
+          if (permission === 'default') {
+            permission = await Notification.requestPermission();
+          }
+
+          if (permission !== 'granted') {
+            if (permission === 'denied') {
+              setPushMessage(isAndroidDevice
+                ? 'Quyền thông báo đang bị chặn. Trong Chrome, mở Cài đặt trang web → Thông báo và cho phép; đồng thời kiểm tra Cài đặt Android → Ứng dụng → Chrome/Poultry AI → Thông báo.'
+                : 'Quyền thông báo đang bị chặn trong cài đặt trình duyệt hoặc thiết bị. Hãy bật lại quyền thông báo cho ứng dụng.');
+            } else {
+              setPushMessage('Bạn chưa cấp quyền thông báo cho ứng dụng.');
+            }
             return;
           }
 
-          const thresholds = settings.find((item) => item.id === 'sensorThresholds');
-          if (!thresholds) {
-            setStorageMessage('Chưa có cấu hình ngưỡng cảm biến trong cơ sở dữ liệu.');
+          const title = 'Cảnh báo môi trường chuồng nuôi';
+          const options = {
+            body: 'Nhiệt độ đang ở mức 32°C. Vui lòng kiểm tra hệ thống quạt thông gió.',
+            tag: 'chicken-care-test-notification'
+          };
+          const existingRegistration = await navigator.serviceWorker.getRegistration();
+          if (!existingRegistration) {
+            setPushMessage('Chưa tìm thấy service worker. Hãy mở ứng dụng qua HTTPS và chạy chế độ PWA trên điện thoại (npm run dev:mobile), sau đó tải lại trang.');
             return;
           }
 
-          const data = sensorPayload.data;
-          const checks = [
-            { sensorType: 'TEMP', value: data.temperature, threshold: Number(thresholds.tempMax), operator: '>' },
-            { sensorType: 'TEMP', value: data.temperature, threshold: Number(thresholds.tempMin), operator: '<' },
-            { sensorType: 'HUM', value: data.humidity, threshold: Number(thresholds.humidityMax), operator: '>' },
-            { sensorType: 'HUM', value: data.humidity, threshold: Number(thresholds.humidityMin), operator: '<' },
-            { sensorType: 'NH3', value: data.gas, threshold: Number(thresholds.gasMax), operator: '>' }
-          ].filter(({ value, threshold }) => Number.isFinite(value) && Number.isFinite(threshold));
-
-          const newAlerts = [];
-          for (const check of checks) {
-            const result = await classifySensorNotification({
-              ...check,
-              location: 'Chuồng #02',
-              save: true
-            });
-            if (result.notification) newAlerts.push(result.notification);
+          const registration = await navigator.serviceWorker.ready;
+          if (!registration.active) {
+            setPushMessage('Service worker chưa hoạt động. Hãy tải lại trang; nếu vẫn lỗi, xóa dữ liệu trang web trong trình duyệt rồi mở lại ứng dụng.');
+            return;
           }
 
-          if (newAlerts.length) {
-            setNotifications((current) => [...newAlerts, ...current]);
-            newAlerts.forEach((alert) => {
-              playAlertSound(alert.severity, soundEnabled);
-              addToast(alert);
-            });
-            setStorageMessage(`API đã lưu ${newAlerts.length} cảnh báo cảm biến.`);
-          } else {
-            setStorageMessage('Các chỉ số cảm biến hiện nằm trong ngưỡng an toàn.');
-          }
-        } catch {
-          setStorageMessage('Không thể đọc cảm biến hoặc lưu cảnh báo. Kiểm tra API và Firestore.');
+          await registration.showNotification(title, options);
+          setPushMessage('Đã gửi thông báo thử đến thiết bị.');
+        } catch (error) {
+          console.error('Could not send test notification', error);
+          const detail = error instanceof Error ? ` (${error.message})` : '';
+          setPushMessage(`Không thể hiển thị thông báo. Hãy kiểm tra quyền thông báo của trình duyệt/ứng dụng trong cài đặt thiết bị${detail}`);
         } finally {
-          setIsClassifying(false);
+          setIsSendingTestNotification(false);
         }
       };
 
-      const dismissToast = (toastId) => {
-        setToasts((currentToasts) => currentToasts.filter((toast) => toast.toastId !== toastId));
+      const sendTestEmail = async () => {
+        setIsSendingTestEmail(true);
+        setEmailMessage('');
+        try {
+          const result = await requestTestEmail();
+          setEmailMessage(result.message || 'Đã gửi email thử.');
+        } catch (error) {
+          setEmailMessage(error.message || 'Không thể gửi email thử.');
+        } finally {
+          setIsSendingTestEmail(false);
+        }
       };
 
       const toggleRead = (id) => {
@@ -193,10 +206,10 @@
           <ToastContainer toasts={toasts} onDismiss={dismissToast} />
 
           {/* Main Content Area */}
-          <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col gap-6">
+          <main className="page-gutters mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6">
 
             {/* Title Header & Stat Cards */}
-            <div className="flex flex-col md:flex-row md:items-center gap-4">
+            <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
               <div>
                 <h2 className="text-2xl font-bold text-white tracking-tight flex items-center gap-3">
                   <i className="fa-solid fa-bell text-emerald-400"></i>
@@ -206,98 +219,109 @@
                   Theo dõi nhật ký vận hành thiết bị, cảnh báo chỉ số môi trường và phát hiện hành vi AI.
                 </p>
               </div>
+              <div className="flex w-full flex-col gap-2 sm:flex-row md:w-auto">
+                <button
+                  type="button"
+                  onClick={sendTestNotification}
+                  disabled={isSendingTestNotification}
+                  className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 shadow-md transition hover:bg-emerald-400 disabled:cursor-wait disabled:opacity-60 md:w-auto"
+                >
+                  <i className="fa-solid fa-paper-plane"></i>
+                  {isSendingTestNotification ? 'Đang gửi...' : 'Gửi thông báo thử'}
+                </button>
+                <button
+                  type="button"
+                  onClick={sendTestEmail}
+                  disabled={isSendingTestEmail}
+                  className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-sky-400/40 bg-sky-500/10 px-4 py-2.5 text-sm font-semibold text-sky-200 shadow-md transition hover:bg-sky-500/20 disabled:cursor-wait disabled:opacity-60 md:w-auto"
+                >
+                  <i className="fa-solid fa-envelope"></i>
+                  {isSendingTestEmail ? 'Đang gửi email...' : 'Gửi email thử'}
+                </button>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <button
-                onClick={() => setSoundEnabled(!soundEnabled)}
-                className="flex h-11 w-11 items-center justify-center rounded-lg border border-slate-700/60 bg-[#1e293b] text-slate-300 transition-colors hover:bg-slate-800"
-                title={soundEnabled ? 'Tắt âm thanh cảnh báo' : 'Bật âm thanh cảnh báo'}
-                aria-label={soundEnabled ? 'Tắt âm thanh cảnh báo' : 'Bật âm thanh cảnh báo'}
-              >
-                <i className={`fa-solid ${soundEnabled ? 'fa-volume-high text-emerald-400' : 'fa-volume-xmark text-slate-500'}`}></i>
-              </button>
-              <button
-                onClick={checkCurrentSensors}
-                disabled={isClassifying}
-                className="flex min-h-11 items-center gap-2 rounded-lg border border-orange-500/30 bg-orange-500/10 px-3 text-xs font-semibold text-orange-200 transition hover:bg-orange-500/20 disabled:opacity-60"
-              >
-                {isClassifying ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Thermometer className="h-4 w-4" />}
-                <span>Kiểm tra cảm biến</span>
-              </button>
-            </div>
-            {storageMessage && <p role="status" className="text-right text-xs text-slate-400">{storageMessage}</p>}
+            {pushMessage && <p role="status" className="max-w-full break-words text-xs text-emerald-300">{pushMessage}</p>}
+            {emailMessage && <p role="status" className="max-w-full break-words text-xs text-sky-300">{emailMessage}</p>}
+            {storageMessage && <p role="status" className="max-w-full break-words text-xs text-slate-400">{storageMessage}</p>}
 
             {/* Filter & Tab Controls Panel */}
             <div className="flex flex-col gap-4 rounded-2xl border border-slate-700/60 bg-[#1e293b] p-4 shadow-lg">
               
               {/* Category Tabs */}
-              <div className="flex flex-wrap items-center justify-between border-b border-slate-800 pb-3 gap-3">
-                <div className="flex w-full items-center space-x-1 overflow-x-auto rounded-xl border border-slate-700/60 bg-slate-950/70 p-1.5 sm:w-auto sm:space-x-2">
-                  
+              <div className="flex flex-col items-stretch justify-between gap-3 border-b border-slate-800 pb-3 sm:flex-row sm:items-center">
+                <div role="group" aria-label="Các loại thông báo" className="grid w-full grid-cols-2 gap-2 rounded-xl border border-slate-700/60 bg-slate-950/70 p-1.5 sm:flex sm:flex-1 sm:flex-wrap">
                   <button
+                    type="button"
                     onClick={() => setCurrentTab('all')}
-                    className={`px-4 py-2 rounded-lg text-xs sm:text-sm transition flex items-center gap-2 whitespace-nowrap ${
+                    aria-pressed={currentTab === 'all'}
+                    className={`flex min-h-11 w-full min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2.5 text-xs transition sm:w-auto sm:gap-2 sm:px-4 sm:text-sm ${
                       currentTab === 'all'
                         ? 'bg-emerald-500 text-slate-950 font-semibold shadow-md'
                         : 'text-slate-400 hover:text-white font-medium'
                     }`}
                   >
                     <i className="fa-solid fa-list-ul"></i>
-                    Tất cả
-                    <span className={`px-1.5 py-0.5 text-[10px] rounded-full font-bold ${currentTab === 'all' ? 'bg-slate-950/30' : 'bg-slate-800 text-slate-300'}`}>
+                    <span className="truncate">Tất cả</span>
+                    <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${currentTab === 'all' ? 'bg-slate-950/30' : 'bg-slate-800 text-slate-300'}`}>
                       {stats.total}
                     </span>
                   </button>
                   
                   <button
+                    type="button"
                     onClick={() => setCurrentTab('system')}
-                    className={`px-4 py-2 rounded-lg text-xs sm:text-sm transition flex items-center gap-2 whitespace-nowrap ${
+                    aria-pressed={currentTab === 'system'}
+                    className={`flex min-h-11 w-full min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2.5 text-xs transition sm:w-auto sm:gap-2 sm:px-4 sm:text-sm ${
                       currentTab === 'system'
                         ? 'bg-emerald-500 text-slate-950 font-semibold shadow-md'
                         : 'text-slate-400 hover:text-white font-medium'
                     }`}
                   >
                     <i className="fa-solid fa-sliders"></i>
-                    System (Hệ thống)
-                    <span className={`px-1.5 py-0.5 text-[10px] rounded-full font-bold ${currentTab === 'system' ? 'bg-slate-950/30' : 'bg-slate-800 text-slate-300'}`}>
+                    <span className="truncate">Hệ thống</span>
+                    <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${currentTab === 'system' ? 'bg-slate-950/30' : 'bg-slate-800 text-slate-300'}`}>
                       {stats.sysCount}
                     </span>
                   </button>
 
                   <button
+                    type="button"
                     onClick={() => setCurrentTab('environment')}
-                    className={`px-4 py-2 rounded-lg text-xs sm:text-sm transition flex items-center gap-2 whitespace-nowrap ${
+                    aria-pressed={currentTab === 'environment'}
+                    className={`flex min-h-11 w-full min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2.5 text-xs transition sm:w-auto sm:gap-2 sm:px-4 sm:text-sm ${
                       currentTab === 'environment'
                         ? 'bg-emerald-500 text-slate-950 font-semibold shadow-md'
                         : 'text-slate-400 hover:text-white font-medium'
                     }`}
                   >
                     <i className="fa-solid fa-leaf"></i>
-                    Environment (Môi trường)
-                    <span className={`px-1.5 py-0.5 text-[10px] rounded-full font-bold ${currentTab === 'environment' ? 'bg-slate-950/30' : 'bg-slate-800 text-slate-300'}`}>
+                    <span className="truncate">Môi trường</span>
+                    <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${currentTab === 'environment' ? 'bg-slate-950/30' : 'bg-slate-800 text-slate-300'}`}>
                       {stats.envCount}
                     </span>
                   </button>
 
                   <button
+                    type="button"
                     onClick={() => setCurrentTab('ai')}
-                    className={`px-4 py-2 rounded-lg text-xs sm:text-sm transition flex items-center gap-2 whitespace-nowrap ${
+                    aria-pressed={currentTab === 'ai'}
+                    className={`flex min-h-11 w-full min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2.5 text-xs transition sm:w-auto sm:gap-2 sm:px-4 sm:text-sm ${
                       currentTab === 'ai'
                         ? 'bg-emerald-500 text-slate-950 font-semibold shadow-md'
                         : 'text-slate-400 hover:text-white font-medium'
                     }`}
                   >
                     <i className="fa-solid fa-brain"></i>
-                    AI Hành vi (AI Vision)
-                    <span className={`px-1.5 py-0.5 text-[10px] rounded-full font-bold ${currentTab === 'ai' ? 'bg-slate-950/30' : 'bg-slate-800 text-slate-300'}`}>
+                    <span className="truncate">AI hành vi</span>
+                    <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${currentTab === 'ai' ? 'bg-slate-950/30' : 'bg-slate-800 text-slate-300'}`}>
                       {stats.aiCount}
                     </span>
                   </button>
                 </div>
 
                 {/* Bulk Actions */}
-                <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
                   <button
                     onClick={() => setShowClearConfirmModal(true)}
                     className="flex min-h-11 items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-4 text-xs font-semibold text-red-300 transition hover:bg-red-500/20 sm:text-sm"
@@ -375,7 +399,7 @@
           )}
 
           <footer className="mt-auto border-t border-slate-800/80 bg-[#0f172a] py-4 text-center text-xs text-slate-600">
-            <p>© 2026 Smart Chicken Farming System — Giám Sát Trang Trại Thông Minh</p>
+            <p>© 2026 Giám Sát Trang Trại Thông Minh</p>
           </footer>
         </div>
       );
@@ -524,7 +548,7 @@
                 </span>
                 <div>
                   <h3 id="ai-snapshot-title" className="font-bold text-white text-sm sm:text-base">{item.title}</h3>
-                  <p className="text-xs text-slate-400">{item.camera || 'Camera AI'} • Chuồng #02</p>
+                  <p className="text-xs text-slate-400">{item.camera || 'Camera AI'}</p>
                 </div>
               </div>
               <button

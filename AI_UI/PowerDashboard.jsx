@@ -312,7 +312,7 @@ export default function PowerDashboard({ trackingOnly = false }) {
   if (trackingOnly) return null;
 
   return (
-    <main className="min-h-screen bg-[#0f172a] px-4 py-6 text-slate-100 sm:px-6 lg:px-8">
+    <main className="page-gutters min-h-screen bg-[#0f172a] text-slate-100">
       <div className="mx-auto flex w-full max-w-7xl flex-col gap-6">
         <header className="flex flex-col gap-4 border-b border-slate-700/60 pb-5 sm:flex-row sm:items-center sm:justify-between">
           <div>

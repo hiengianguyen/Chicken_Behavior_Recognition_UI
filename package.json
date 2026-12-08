@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "scripts": {
     "dev": "vite",
+    "dev:mobile": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\run-mobile.ps1",
     "build": "vite build",
     "preview": "vite preview"
   },

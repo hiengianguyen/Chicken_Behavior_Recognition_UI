@@ -1,32 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle, Bird, Eye, Maximize, RotateCcw, ScanEye,
+  AlertTriangle, Bird, Eye, Maximize, RotateCcw, ScanEye, X,
   UserMinus, Video, ZoomIn, ZoomOut
 } from 'lucide-react';
-
-const separatedBehaviors = new Set(['separation', 'separated', 'isolated', 'straying', 'strayed', 'tách đàn']);
-
-function normalizeBehavior(behavior) {
-  return String(behavior ?? '').trim().toLocaleLowerCase('vi');
-}
-
-function getChickenStats(flockData) {
-  const chickens = Array.isArray(flockData?.chickens) ? flockData.chickens : null;
-  if (!flockData || !chickens) {
-    return { total: flockData?.total_tracks ?? null, normal: null, standing: null, separated: null };
-  }
-
-  const standingCount = chickens.filter((chicken) => normalizeBehavior(chicken.behavior) === 'standing').length;
-  const separatedCount = chickens.filter((chicken) => separatedBehaviors.has(normalizeBehavior(chicken.behavior))).length;
-  const totalCount = flockData.total_tracks ?? chickens.length;
-
-  return {
-    total: totalCount,
-    normal: Math.max(totalCount - standingCount - separatedCount, 0),
-    standing: standingCount,
-    separated: separatedCount
-  };
-}
+import { requestLandscapeForCamera, unlockCameraOrientation } from '../src/cameraOrientation.js';
+import { getChickenStats } from '../src/chickenStats.js';
 
 function formatLogTime(log) {
   if (log.time) return log.time;
@@ -37,17 +15,38 @@ function formatLogTime(log) {
 export default function AIChickenAnalysis({ videoStreamUrl, flockData, inferenceStatus, logs = [] }) {
   const [isExpanded, setIsExpanded] = useState(false);
   const [zoom, setZoom] = useState(1);
+  const [needsManualLandscape, setNeedsManualLandscape] = useState(false);
   const stats = useMemo(() => getChickenStats(flockData), [flockData]);
   const aiLogs = useMemo(() => logs.filter((log) => log.sourceType === 'ai'), [logs]);
   const countLabel = (value) => value === null ? '--' : value.toLocaleString('vi-VN');
 
+  useEffect(() => {
+    if (!isExpanded) return undefined;
+
+    const previousOverflow = document.body.style.overflow;
+    const previousRootOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.documentElement.style.overflow = previousRootOverflow;
+    };
+  }, [isExpanded]);
+
   const closeExpanded = () => {
     setIsExpanded(false);
     setZoom(1);
+    setNeedsManualLandscape(false);
+    unlockCameraOrientation();
+  };
+
+  const openExpanded = async () => {
+    setIsExpanded(true);
+    setNeedsManualLandscape(await requestLandscapeForCamera());
   };
 
   return (
-    <main className="min-h-screen bg-[#0f172a] px-4 py-6 text-slate-100 sm:px-6 lg:px-8">
+    <main className="page-gutters min-h-screen bg-[#0f172a] text-slate-100">
       <div className="mx-auto flex w-full max-w-7xl flex-col gap-6">
         <header className="border-b border-slate-700/60 pb-5">
           <p className="mb-1 text-xs font-semibold uppercase text-emerald-400">Thị giác máy tính</p>
@@ -55,7 +54,7 @@ export default function AIChickenAnalysis({ videoStreamUrl, flockData, inference
           <p className="mt-1 text-sm text-slate-400">Theo dõi số lượng và hành vi đàn gà từ camera AI</p>
         </header>
 
-        <section aria-label="Thống kê đàn gà" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <section aria-label="Thống kê đàn gà" className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
           <StatCard label="Tổng số gà" value={countLabel(stats.total)} detail="Đang được AI theo dõi" icon={Bird} tone="emerald" />
           <StatCard label="Bình thường" value={countLabel(stats.normal)} detail="Hành vi ổn định" icon={Eye} tone="cyan" />
           <StatCard label="Đứng im" value={countLabel(stats.standing)} detail="Phân loại bởi mô hình hành vi" icon={AlertTriangle} tone="amber" />
@@ -78,7 +77,7 @@ export default function AIChickenAnalysis({ videoStreamUrl, flockData, inference
           </div>
 
           <div className="relative aspect-video overflow-hidden rounded-xl border border-slate-700 bg-slate-950">
-            <img src={videoStreamUrl} alt="Luồng camera chuồng gà được AI phân tích" className="absolute inset-0 h-full w-full object-contain" />
+            <img src={videoStreamUrl} alt="Luồng camera chuồng gà được AI phân tích" className="absolute inset-0 h-full w-full object-cover" />
             {(!inferenceStatus?.has_frame || !inferenceStatus?.running) && (
               <div className="absolute inset-x-3 top-3 z-10 rounded-lg border border-slate-700 bg-slate-950/90 px-3 py-2 text-xs text-slate-200" role={inferenceStatus?.last_error ? 'alert' : 'status'}>
                 {inferenceStatus?.last_error || (inferenceStatus?.has_frame ? 'Luồng camera đã dừng.' : 'Đang khởi tạo camera và mô hình AI...')}
@@ -90,7 +89,7 @@ export default function AIChickenAnalysis({ videoStreamUrl, flockData, inference
             </span>
             <button
               type="button"
-              onClick={() => setIsExpanded(true)}
+              onClick={openExpanded}
               title="Mở rộng camera"
               aria-label="Mở rộng camera"
               className="absolute bottom-3 right-3 rounded-lg border border-slate-600 bg-slate-900/90 p-2 text-slate-200 transition hover:bg-slate-800 hover:text-emerald-300"
@@ -149,9 +148,9 @@ export default function AIChickenAnalysis({ videoStreamUrl, flockData, inference
       </div>
 
       {isExpanded && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/90 p-3 backdrop-blur-sm sm:p-6">
-          <section role="dialog" aria-modal="true" aria-label="Camera AI mở rộng" className="flex max-h-[95vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-[#172033] shadow-2xl">
-            <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-700/60 px-4 py-3 sm:px-5">
+        <div className="fixed inset-0 z-[70] flex h-[100dvh] w-screen items-center justify-center overflow-hidden bg-black p-0 backdrop-blur-sm sm:p-2">
+          <section role="dialog" aria-modal="true" aria-label="Camera AI mở rộng" className="relative flex h-full w-full flex-col overflow-hidden bg-black shadow-2xl lg:rounded-2xl lg:border lg:border-slate-700 lg:bg-[#172033]">
+            <header className="hidden flex-wrap items-center justify-between gap-3 border-b border-slate-700/60 px-4 py-3 sm:px-5 lg:flex">
               <div className="flex items-center gap-2 text-sm font-semibold text-white"><Video className="h-4 w-4 text-emerald-400" /> Camera AI trực tiếp</div>
               <div className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 p-1">
                 <button type="button" title="Thu nhỏ" aria-label="Thu nhỏ" disabled={zoom <= 1} onClick={() => setZoom((value) => Math.max(1, Number((value - 0.25).toFixed(2))))} className="rounded p-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-40"><ZoomOut className="h-4 w-4" /></button>
@@ -161,17 +160,32 @@ export default function AIChickenAnalysis({ videoStreamUrl, flockData, inference
               </div>
               <button type="button" onClick={closeExpanded} className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800">Đóng</button>
             </header>
-            <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-slate-950 p-3">
-              <div className="relative flex max-h-[75vh] min-h-0 w-full items-center justify-center">
-                <img src={videoStreamUrl} alt="Luồng camera chuồng gà được AI phân tích" className="max-h-[75vh] max-w-full object-contain transition-transform duration-200" style={{ transform: `scale(${zoom})` }} />
+            <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black p-0 lg:bg-slate-950 lg:p-2">
+              <div className="relative h-full w-full shrink-0 overflow-hidden lg:rounded-xl lg:border lg:border-slate-700" style={{ transform: `scale(${zoom})` }}>
+                <img src={videoStreamUrl} alt="Luồng camera chuồng gà được AI phân tích" className="absolute inset-0 h-full w-full object-contain transition-transform duration-200 lg:object-cover" />
                 {(!inferenceStatus?.has_frame || !inferenceStatus?.running) && (
-                  <div className="absolute inset-x-3 top-3 rounded-lg border border-slate-700 bg-slate-950/90 px-3 py-2 text-xs text-slate-200" role={inferenceStatus?.last_error ? 'alert' : 'status'}>
+                  <div className="absolute left-3 right-16 top-3 rounded-lg border border-slate-700 bg-slate-950/90 px-3 py-2 text-xs text-slate-200 lg:right-3" role={inferenceStatus?.last_error ? 'alert' : 'status'}>
                     {inferenceStatus?.last_error || (inferenceStatus?.has_frame ? 'Luồng camera đã dừng.' : 'Đang khởi tạo camera và mô hình AI...')}
                   </div>
                 )}
               </div>
             </div>
-            <footer className="flex items-center justify-between gap-3 border-t border-slate-700/60 px-4 py-3 text-xs text-slate-400 sm:px-5">
+            <button
+              type="button"
+              onClick={closeExpanded}
+              aria-label="Đóng camera toàn màn hình"
+              className="absolute right-3 top-[calc(env(safe-area-inset-top)+0.75rem)] z-20 flex h-11 w-11 items-center justify-center rounded-full border border-white/20 bg-slate-950/70 text-white shadow-lg backdrop-blur lg:hidden"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            {needsManualLandscape && (
+              <p className="absolute inset-x-0 bottom-5 z-20 flex justify-center px-4 landscape:hidden">
+                <span className="rounded-full border border-white/20 bg-slate-950/75 px-4 py-2 text-center text-xs font-medium text-white shadow-lg backdrop-blur">
+                  Xoay điện thoại ngang để xem toàn màn hình
+                </span>
+              </p>
+            )}
+            <footer className="hidden items-center justify-between gap-3 border-t border-slate-700/60 px-4 py-3 text-xs text-slate-400 sm:px-5 lg:flex">
               <span>{inferenceStatus?.running ? 'AI đang nhận diện' : 'AI đang dừng'}</span>
               <span>{countLabel(stats.total)} cá thể được theo dõi</span>
             </footer>
@@ -190,13 +204,13 @@ function StatCard({ label, value, detail, icon: Icon, tone }) {
     blue: 'border-blue-500/20 bg-blue-500/10 text-blue-300'
   };
   return (
-    <article className="flex min-h-32 items-start justify-between gap-3 rounded-2xl border border-slate-700/60 bg-[#1e293b] p-5 shadow-lg">
+    <article className="flex min-h-28 items-start justify-between gap-2 rounded-2xl border border-slate-700/60 bg-[#1e293b] p-3 shadow-lg sm:min-h-32 sm:gap-3 sm:p-5">
       <div className="min-w-0">
-        <p className="text-xs font-medium text-slate-400">{label}</p>
-        <p className="mt-2 text-2xl font-bold text-white">{value}</p>
-        <p className="mt-1 text-[11px] text-slate-500">{detail}</p>
+        <p className="text-[11px] font-medium text-slate-400 sm:text-xs">{label}</p>
+        <p className="mt-2 text-xl font-bold text-white sm:text-2xl">{value}</p>
+        <p className="mt-1 text-[10px] text-slate-500 sm:text-[11px]">{detail}</p>
       </div>
-      <div className={`shrink-0 rounded-xl border p-2.5 ${tones[tone]}`}><Icon className="h-5 w-5" /></div>
+      <div className={`shrink-0 rounded-xl border p-2 ${tones[tone]} sm:p-2.5`}><Icon className="h-4 w-4 sm:h-5 sm:w-5" /></div>
     </article>
   );
 }
