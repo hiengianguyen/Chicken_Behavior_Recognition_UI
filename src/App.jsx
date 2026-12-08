@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { 
-  Bird, AlertTriangle, Thermometer, Droplets, Wind, Cpu, 
+import {
+  Bird, AlertTriangle, Thermometer, Droplets, Wind,
   CheckCircle, ShieldCheck, AlertCircle, Video, Maximize, 
   LineChart as LineChartIcon, Bell, UserMinus, CheckCircle2, Sliders,
-  X, ZoomIn, ZoomOut, RotateCcw, Power, LayoutDashboard, Eye, Zap, Workflow, Flame
+  X, Menu, ZoomIn, ZoomOut, RotateCcw, Power, LayoutDashboard, Eye, Zap, Workflow, Flame
 } from 'lucide-react';
 import { 
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer 
@@ -15,6 +15,8 @@ import DeviceControls from '../AI_UI/DeviceControls.jsx';
 import AIChickenAnalysis from '../AI_UI/AIChickenAnalysis.jsx';
 import { DEVICE_CATALOG } from '../AI_UI/deviceCatalog.js';
 import { API_ROOT, fetchCollection, saveRecord, silenceFireAlarm } from './api.js';
+import { requestLandscapeForCamera, unlockCameraOrientation } from './cameraOrientation.js';
+import { getChickenStats } from './chickenStats.js';
 
 const emptySensorThresholdDraft = {
   tempMin: '',
@@ -23,6 +25,28 @@ const emptySensorThresholdDraft = {
   humidityMax: '',
   gasMax: ''
 };
+
+const CHART_SAMPLE_INTERVAL_SECONDS = 10 * 60;
+const CHART_SAMPLE_LIMIT = 6;
+
+function appendChartSample(previous, sample, timestamp) {
+  const lastSample = previous[previous.length - 1];
+  if (lastSample && timestamp - lastSample.timestamp < CHART_SAMPLE_INTERVAL_SECONDS) {
+    return previous;
+  }
+
+  return [
+    ...previous.slice(-(CHART_SAMPLE_LIMIT - 1)),
+    {
+      ...sample,
+      timestamp,
+      time: new Date(timestamp * 1000).toLocaleTimeString('vi-VN', {
+        hour: '2-digit',
+        minute: '2-digit'
+      })
+    }
+  ];
+}
 
 function areValidSensorThresholds(thresholds) {
   return Object.values(thresholds).every(Number.isFinite)
@@ -49,19 +73,33 @@ function mapNotificationToLog(notification) {
     id: notification.id,
     time: notification.timestamp || notification.createdAt || '--',
     type: notification.title || 'Thông báo',
+    category: {
+      system: 'Hệ thống',
+      environment: 'Môi trường',
+      ai: 'Phân tích AI'
+    }[notification.category] || 'Thông báo',
     icon: presentation[0],
     iconColor: presentation[1],
     textColor: presentation[2],
-    location: notification.device || notification.camera || notification.sensorLabel || notification.location || notification.subtitle || '--',
+    location: notification.device || notification.camera || notification.sensorLabel || notification.location || '',
+    description: notification.description || notification.subtitle || '',
+    condition: notification.condition || '',
+    sensor: notification.sensorLabel || notification.sensorType || '',
+    sensorValue: notification.sensorValue ?? '',
+    device: notification.device || '',
+    camera: notification.camera || '',
+    confidence: notification.confidence || '',
     severity: severity[0],
     severityBg: severity[1],
-    action: notification.actionState || notification.recommendation || (notification.ruleId ? 'Tự động theo quy tắc' : '--'),
+    action: notification.actionState || (notification.ruleId ? 'Tự động theo quy tắc' : ''),
+    recommendation: notification.recommendation || '',
     status: notification.read ? 'Đã đọc' : 'Chưa đọc',
     statusColor: notification.read ? 'text-slate-400' : 'text-emerald-400'
   };
 }
 
 function NavigationSidebar({ activePage, onNavigate }) {
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const navigationItems = [
     { id: 'dashboard', label: 'Tổng quan', icon: LayoutDashboard },
     { id: 'ai-analysis', label: 'Phân tích gà', icon: Eye },
@@ -71,23 +109,102 @@ function NavigationSidebar({ activePage, onNavigate }) {
     { id: 'notifications', label: 'Thông báo', icon: Bell }
   ];
 
+  useEffect(() => {
+    if (!mobileMenuOpen) return undefined;
+
+    const previousOverflow = document.body.style.overflow;
+    const closeOnEscape = (event) => {
+      if (event.key === 'Escape') setMobileMenuOpen(false);
+    };
+
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [mobileMenuOpen]);
+
+  const renderNavigationItems = () => navigationItems.map(({ id, label, icon: Icon }) => (
+    <button
+      key={id}
+      type="button"
+      onClick={() => {
+        onNavigate(id);
+        setMobileMenuOpen(false);
+      }}
+      aria-current={activePage === id ? 'page' : undefined}
+      className={`flex min-h-11 w-full shrink-0 items-center gap-3 rounded-xl border px-3 text-left text-sm font-medium transition ${activePage === id ? 'border-emerald-500/20 bg-emerald-500/15 text-emerald-300' : 'border-transparent text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'}`}
+    >
+      <Icon className="h-4 w-4" />
+      <span>{label}</span>
+    </button>
+  ));
+
   return (
-    <aside className="z-40 flex w-full shrink-0 flex-col border-b border-slate-700/60 bg-[#111c2f] md:sticky md:top-0 md:h-screen md:w-60 md:border-b-0 md:border-r">
-      <div className="hidden items-center gap-3 border-b border-slate-700/60 px-5 py-5 md:flex">
-        <div className="rounded-xl bg-emerald-500/15 p-2 text-emerald-400"><Bird className="h-6 w-6" /></div>
-        <div><p className="text-sm font-bold text-white">Smart Poultry AI</p><p className="text-[10px] text-slate-500">FARM MANAGEMENT</p></div>
-      </div>
-      <nav aria-label="Điều hướng chính" className="flex gap-2 overflow-x-auto p-3 md:flex-col md:gap-1 md:p-4">
-        <p className="hidden px-3 pb-2 pt-1 text-[10px] font-semibold text-slate-500 md:block">KHÔNG GIAN LÀM VIỆC</p>
-        {navigationItems.map(({ id, label, icon: Icon }) => (
-          <button key={id} type="button" onClick={() => onNavigate(id)} aria-current={activePage === id ? 'page' : undefined}
-            className={`flex min-h-11 shrink-0 items-center gap-3 rounded-xl border px-3 text-sm font-medium transition md:w-full ${activePage === id ? 'border-emerald-500/20 bg-emerald-500/15 text-emerald-300' : 'border-transparent text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'}`}>
-            <Icon className="h-4 w-4" /><span>{label}</span>
-          </button>
-        ))}
-      </nav>
-      <div className="mt-auto hidden border-t border-slate-700/60 px-5 py-4 text-[11px] text-slate-500 md:block">Smart Poultry AI · Chuồng #02</div>
-    </aside>
+    <>
+      <aside className="z-40 hidden w-60 shrink-0 flex-col border-r border-slate-700/60 bg-[#111c2f] md:sticky md:top-0 md:flex md:h-screen">
+        <div className="flex items-center gap-3 border-b border-slate-700/60 px-5 py-5">
+          <div className="rounded-xl bg-emerald-500/15 p-2 text-emerald-400"><Bird className="h-6 w-6" /></div>
+          <div className="min-w-0"><p className="text-sm font-bold text-white">Smart Poultry AI</p><p className="text-[10px] leading-4 text-slate-500">Hệ thống Giám sát &amp; Trại gà Thông minh</p></div>
+        </div>
+        <nav aria-label="Điều hướng chính" className="flex flex-col gap-1 p-4">
+          <p className="px-3 pb-2 pt-1 text-[10px] font-semibold text-slate-500">KHÔNG GIAN LÀM VIỆC</p>
+          {renderNavigationItems()}
+        </nav>
+        <div className="mt-auto border-t border-slate-700/60 px-5 py-4 text-[11px] text-slate-500">Smart Poultry AI</div>
+      </aside>
+
+      <header className="sticky top-0 z-40 flex min-h-14 items-center justify-between border-b border-slate-700/60 bg-[#111c2f] px-4 py-2 pt-[env(safe-area-inset-top)] md:hidden">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="rounded-lg bg-emerald-500/15 p-1.5 text-emerald-400"><Bird className="h-5 w-5" /></div>
+          <div className="min-w-0">
+            <p className="truncate text-sm font-bold leading-4 text-white">Smart Poultry AI</p>
+            <p className="text-[10px] leading-3 text-slate-400">Hệ thống Giám sát &amp; Trại gà Thông minh</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen((isOpen) => !isOpen)}
+          aria-label="Menu điều hướng"
+          aria-expanded={mobileMenuOpen}
+          aria-controls="mobile-navigation"
+          className="ml-3 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-700 text-slate-200 transition hover:bg-slate-800"
+        >
+          <Menu className="h-5 w-5" />
+        </button>
+      </header>
+
+      {mobileMenuOpen && (
+        <div className="md:hidden">
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-label="Đóng menu"
+            className="fixed inset-0 z-50 bg-slate-950/70"
+          />
+          <aside
+            id="mobile-navigation"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Menu điều hướng"
+            className="fixed inset-y-0 left-0 z-[60] flex w-80 max-w-[85vw] flex-col overflow-y-auto border-r border-slate-700 bg-[#111c2f] pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] shadow-2xl"
+          >
+            <div className="flex items-center border-b border-slate-700/60 px-4 py-4">
+              <div className="flex items-center gap-3">
+                <div className="rounded-xl bg-emerald-500/15 p-2 text-emerald-400"><Bird className="h-6 w-6" /></div>
+                <div className="min-w-0"><p className="text-sm font-bold text-white">Smart Poultry AI</p><p className="text-[10px] leading-4 text-slate-500">Hệ thống Giám sát &amp; Trại gà Thông minh</p></div>
+              </div>
+            </div>
+            <nav aria-label="Điều hướng chính" className="flex flex-col gap-1 p-4">
+              <p className="px-3 pb-2 pt-1 text-[10px] font-semibold text-slate-500">CÁC TRANG</p>
+              {renderNavigationItems()}
+            </nav>
+            <div className="mt-auto border-t border-slate-700/60 px-5 py-4 text-[11px] text-slate-500">Smart Poultry AI</div>
+          </aside>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -122,6 +239,7 @@ export default function App() {
   const [activePage, setActivePage] = useState('dashboard');
   const [chartData, setChartData] = useState([]);
   const [logs, setLogs] = useState([]);
+  const [logView, setLogView] = useState('cards');
   const [automationRules, setAutomationRules] = useState([]);
   const [flockData, setFlockData] = useState(null);
   const [inferenceStatus, setInferenceStatus] = useState({
@@ -134,6 +252,20 @@ export default function App() {
   // Camera Modal & Zoom State
   const [isCameraExpanded, setIsCameraExpanded] = useState(false);
   const [zoomLevel, setZoomLevel] = useState(1);
+  const [cameraNeedsManualLandscape, setCameraNeedsManualLandscape] = useState(false);
+
+  useEffect(() => {
+    if (!isCameraExpanded) return undefined;
+
+    const previousOverflow = document.body.style.overflow;
+    const previousRootOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.documentElement.style.overflow = previousRootOverflow;
+    };
+  }, [isCameraExpanded]);
 
   // Custom Information Modal State
   const [infoModal, setInfoModal] = useState({
@@ -147,9 +279,15 @@ export default function App() {
   const handleZoomIn = () => setZoomLevel(prev => Math.min(Number((prev + 0.25).toFixed(2)), 3));
   const handleZoomOut = () => setZoomLevel(prev => Math.max(Number((prev - 0.25).toFixed(2)), 1));
   const handleResetZoom = () => setZoomLevel(1);
+  const openCameraModal = async () => {
+    setIsCameraExpanded(true);
+    setCameraNeedsManualLandscape(await requestLandscapeForCamera());
+  };
   const closeCameraModal = () => {
     setIsCameraExpanded(false);
     setZoomLevel(1);
+    setCameraNeedsManualLandscape(false);
+    unlockCameraOrientation();
   };
 
   const closeInfoModal = () => {
@@ -159,8 +297,10 @@ export default function App() {
   const setDeviceState = (deviceId, enabled) => {
     const stateSetters = {
       FAN_01: setFanOn,
+      FAN_RELAY_01: setFanRelayOn,
       WINDOW_01: (isEnabled) => setWindowPercent(isEnabled ? 100 : 0),
       HEATER_01: setHeaterOn,
+      HEATER_RELAY_01: setHeaterRelayOn,
       MIST_01: setMistOn,
       LIGHT_01: setLightOn,
       FEEDER_01: setFeederOn
@@ -232,9 +372,11 @@ export default function App() {
   // Actuators State
   const [fanOn, setFanOn] = useState(false);
   const [fanPower, setFanPower] = useState(0);
+  const [fanRelayOn, setFanRelayOn] = useState(false);
   const [windowPercent, setWindowPercent] = useState(0);
   const [heaterOn, setHeaterOn] = useState(false);
   const [heaterPower, setHeaterPower] = useState(0);
+  const [heaterRelayOn, setHeaterRelayOn] = useState(false);
   const [mistOn, setMistOn] = useState(false);
   const [lightOn, setLightOn] = useState(false);
   const [feederOn, setFeederOn] = useState(false);
@@ -351,11 +493,17 @@ export default function App() {
 
   useEffect(() => {
     let isMounted = true;
+    let timer;
+    let requestController;
 
     const loadSensorData = async () => {
+      requestController = new AbortController();
       try {
         const after = lastSensorSampleId.current ?? -1;
-        const response = await fetch(`${sensorDataUrl}?after=${after}`);
+        const response = await fetch(`${sensorDataUrl}?after=${after}`, {
+          cache: 'no-store',
+          signal: requestController.signal
+        });
         if (!response.ok) {
           throw new Error(`Sensor request failed: ${response.status}`);
         }
@@ -407,15 +555,9 @@ export default function App() {
           gas: Number(data.gas)
         };
         setSensors(nextSensors);
-        setChartData((previous) => [
-          ...previous.slice(-9),
-          {
-            time: new Date(data.timestamp * 1000).toLocaleTimeString('vi-VN'),
-            ...nextSensors
-          }
-        ]);
+        setChartData((previous) => appendChartSample(previous, nextSensors, data.timestamp));
       } catch (error) {
-        if (isMounted) {
+        if (isMounted && error.name !== 'AbortError') {
           setSensors(null);
           setFireDetected(null);
           setFireAlarmSilenced(false);
@@ -423,14 +565,18 @@ export default function App() {
           setFireAlarmSilencePending(false);
           fireAlarmSilencePendingRef.current = false;
         }
+      } finally {
+        if (isMounted) {
+          timer = setTimeout(loadSensorData, 1000);
+        }
       }
     };
 
     loadSensorData();
-    const timer = setInterval(loadSensorData, 500);
     return () => {
       isMounted = false;
-      clearInterval(timer);
+      clearTimeout(timer);
+      requestController?.abort();
     };
   }, []);
 
@@ -471,7 +617,7 @@ export default function App() {
       sensorType: 'FIRE',
       sensorLabel: 'Cảm biến lửa',
       title: 'CẢNH BÁO PHÁT HIỆN LỬA',
-      subtitle: 'Cảm biến lửa tại Chuồng #02 đang kích hoạt còi báo.',
+      subtitle: 'Cảm biến lửa tại  đang kích hoạt còi báo.',
       description: 'Phát hiện tín hiệu lửa. Còi báo tại thiết bị đã được kích hoạt; vui lòng kiểm tra chuồng nuôi ngay.',
       timestamp: new Date().toLocaleString('vi-VN'),
       read: false
@@ -497,6 +643,9 @@ export default function App() {
           setFanPower(power);
           setFanOn(Boolean(fanRecord.enabled && power > 0));
         }
+        if (byId.has('FAN_RELAY_01')) {
+          setFanRelayOn(Boolean(byId.get('FAN_RELAY_01').enabled));
+        }
         if (byId.has('WINDOW_01')) {
           const windowRecord = byId.get('WINDOW_01');
           const savedPosition = Number(windowRecord.positionPercent ?? windowRecord.power);
@@ -508,6 +657,9 @@ export default function App() {
           const power = Number.isFinite(savedPower) ? Math.min(100, Math.max(0, savedPower)) : 0;
           setHeaterPower(power);
           setHeaterOn(Boolean(heaterRecord.enabled && power > 0));
+        }
+        if (byId.has('HEATER_RELAY_01')) {
+          setHeaterRelayOn(Boolean(byId.get('HEATER_RELAY_01').enabled));
         }
         if (byId.has('MIST_01')) setMistOn(Boolean(byId.get('MIST_01').enabled));
         if (byId.has('LIGHT_01')) setLightOn(Boolean(byId.get('LIGHT_01').enabled));
@@ -758,11 +910,11 @@ export default function App() {
     );
     
     // Update chart
-    setChartData((current) => [...current.slice(-9), {
-      time: new Date().toLocaleTimeString('vi-VN'),
-      ...(sensors || {}),
-      gas: 48
-    }]);
+    setChartData((current) => appendChartSample(
+      current,
+      { ...(sensors || {}), gas: 48 },
+      Date.now() / 1000
+    ));
   };
 
   const triggerHighTemp = () => {
@@ -780,11 +932,11 @@ export default function App() {
     );
 
     // Update chart
-    setChartData((current) => [...current.slice(-9), {
-      time: new Date().toLocaleTimeString('vi-VN'),
-      ...(sensors || {}),
-      temp: 35.8
-    }]);
+    setChartData((current) => appendChartSample(
+      current,
+      { ...(sensors || {}), temp: 35.8 },
+      Date.now() / 1000
+    ));
   };
 
   const resetSimulations = () => {
@@ -873,15 +1025,10 @@ export default function App() {
     }, durationSeconds * 1000);
   };
 
-  const normalizeBehavior = (behavior) => String(behavior ?? '').trim().toLocaleLowerCase('vi');
-  const detectedChickens = flockData?.total_tracks ?? null;
-  const standingCount = flockData?.chickens?.filter(
-    (chicken) => normalizeBehavior(chicken.behavior) === 'standing'
-  ).length ?? null;
-  const behaviorAlerts = flockData?.chickens?.filter((chicken) => {
-    const behavior = normalizeBehavior(chicken.behavior);
-    return behavior && behavior !== 'unknown' && behavior !== 'normal';
-  }).length ?? null;
+  const chickenStats = getChickenStats(flockData);
+  const detectedChickens = chickenStats.total;
+  const standingCount = chickenStats.standing;
+  const separatedCount = chickenStats.separated;
   const temporarilyMissingCount = flockData?.temporarily_missing ?? null;
   const temperatureStatus = sensors && sensorThresholds
     ? sensors.temp < sensorThresholds.tempMin
@@ -929,7 +1076,7 @@ export default function App() {
   }
   if (activePage === 'devices') {
     return <PageShell activePage={activePage} onNavigate={setActivePage}>
-      <DeviceControls rules={automationRules} fanOn={fanOn} setFanOn={(enabled) => handleManualDeviceChange('FAN_01', enabled)} fanPower={fanPower} onFanPowerChange={(power) => handlePwmPowerChange('FAN_01', power)} windowPercent={windowPercent} onWindowPositionChange={handleWindowPositionChange} heaterOn={heaterOn} setHeaterOn={(enabled) => handleManualDeviceChange('HEATER_01', enabled)} heaterPower={heaterPower} onHeaterPowerChange={(power) => handlePwmPowerChange('HEATER_01', power)} mistOn={mistOn} setMistOn={(enabled) => handleManualDeviceChange('MIST_01', enabled)} lightOn={lightOn} setLightOn={(enabled) => handleManualDeviceChange('LIGHT_01', enabled)} feederOn={feederOn} onDispenseFeed={dispenseFeed} onStopDispenseFeed={stopFeedDispensing} feedDispensing={feedDispensing} feedMessage={feedMessage} onNavigate={setActivePage} />
+      <DeviceControls rules={automationRules} fanOn={fanOn} setFanOn={(enabled) => handleManualDeviceChange('FAN_01', enabled)} fanPower={fanPower} onFanPowerChange={(power) => handlePwmPowerChange('FAN_01', power)} fanRelayOn={fanRelayOn} setFanRelayOn={(enabled) => handleManualDeviceChange('FAN_RELAY_01', enabled)} windowPercent={windowPercent} onWindowPositionChange={handleWindowPositionChange} heaterOn={heaterOn} setHeaterOn={(enabled) => handleManualDeviceChange('HEATER_01', enabled)} heaterPower={heaterPower} onHeaterPowerChange={(power) => handlePwmPowerChange('HEATER_01', power)} heaterRelayOn={heaterRelayOn} setHeaterRelayOn={(enabled) => handleManualDeviceChange('HEATER_RELAY_01', enabled)} mistOn={mistOn} setMistOn={(enabled) => handleManualDeviceChange('MIST_01', enabled)} lightOn={lightOn} setLightOn={(enabled) => handleManualDeviceChange('LIGHT_01', enabled)} feederOn={feederOn} onDispenseFeed={dispenseFeed} onStopDispenseFeed={stopFeedDispensing} feedDispensing={feedDispensing} feedMessage={feedMessage} onNavigate={setActivePage} />
     </PageShell>;
   }
   if (activePage === 'ai-analysis') {
@@ -942,7 +1089,7 @@ export default function App() {
     <PageShell activePage={activePage} onNavigate={setActivePage}>
     <div className="bg-[#0f172a] text-slate-100 min-h-screen flex flex-col font-sans">
       {/* Top Header */}
-      <header className="bg-[#1e293b]/80 backdrop-blur-md border-b border-slate-700/60 sticky top-0 z-50">
+      <header className="hidden bg-[#1e293b]/80 backdrop-blur-md border-b border-slate-700/60 sticky top-0 z-50 md:block">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-16">
             <div className="flex items-center space-x-3">
@@ -982,7 +1129,7 @@ export default function App() {
       </header>
 
       {/* Main Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+      <main className="page-gutters mx-auto w-full max-w-7xl flex-1 space-y-6">
         
         {hazard && (
           <div className="bg-red-900/40 border-2 border-red-500 text-red-200 p-4 rounded-xl flex items-center justify-between animate-[pulse_1.5s_ease-in-out_infinite]">
@@ -1019,18 +1166,18 @@ export default function App() {
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
           {/* Temperature */}
-          <div className="bg-[#1e293b] rounded-2xl p-5 border border-slate-700/50 shadow-lg relative overflow-hidden">
+          <div className="bg-[#1e293b] rounded-2xl p-4 sm:p-5 border border-slate-700/50 shadow-lg relative overflow-hidden">
             <div className="flex justify-between items-start">
               <div>
                 <p className="text-xs font-medium text-slate-400">Nhiệt Độ Chuồng</p>
-                <h3 className="text-3xl font-bold mt-1 text-white">
+                <h3 className="text-2xl font-bold mt-1 text-white sm:text-3xl">
                   {sensors ? `${sensors.temp}°C` : '--'}
                 </h3>
               </div>
-              <div className="p-3 bg-orange-500/10 text-orange-400 rounded-xl">
-                <Thermometer className="w-6 h-6" />
+              <div className="p-2.5 bg-orange-500/10 text-orange-400 rounded-xl sm:p-3">
+                <Thermometer className="h-5 w-5 sm:h-6 sm:w-6" />
               </div>
             </div>
             <div className="mt-3 flex items-center text-xs text-slate-400">
@@ -1052,16 +1199,16 @@ export default function App() {
           </div>
 
           {/* Humidity */}
-          <div className="bg-[#1e293b] rounded-2xl p-5 border border-slate-700/50 shadow-lg relative overflow-hidden">
+          <div className="bg-[#1e293b] rounded-2xl p-4 sm:p-5 border border-slate-700/50 shadow-lg relative overflow-hidden">
             <div className="flex justify-between items-start">
               <div>
                 <p className="text-xs font-medium text-slate-400">Độ Ẩm Không Khí</p>
-                <h3 className="text-3xl font-bold mt-1 text-white">
+                <h3 className="text-2xl font-bold mt-1 text-white sm:text-3xl">
                   {sensors ? `${sensors.humidity}%` : '--'}
                 </h3>
               </div>
-              <div className="p-3 bg-blue-500/10 text-blue-400 rounded-xl">
-                <Droplets className="w-6 h-6" />
+              <div className="p-2.5 bg-blue-500/10 text-blue-400 rounded-xl sm:p-3">
+                <Droplets className="h-5 w-5 sm:h-6 sm:w-6" />
               </div>
             </div>
             <div className="mt-3 flex items-center text-xs text-slate-400">
@@ -1080,16 +1227,16 @@ export default function App() {
           </div>
 
           {/* Gas / NH3 */}
-          <div className="bg-[#1e293b] rounded-2xl p-5 border border-slate-700/50 shadow-lg relative overflow-hidden">
+          <div className="bg-[#1e293b] rounded-2xl p-4 sm:p-5 border border-slate-700/50 shadow-lg relative overflow-hidden">
             <div className="flex justify-between items-start">
               <div>
                 <p className="text-xs font-medium text-slate-400">Khí Gas & Ammonia (NH3)</p>
-                <h3 className="text-3xl font-bold mt-1 text-white">
+                <h3 className="text-2xl font-bold mt-1 text-white sm:text-3xl">
                   {sensors ? `${sensors.gas} PPM` : '--'}
                 </h3>
               </div>
-              <div className={`p-3 rounded-xl ${gasAlarm ? 'bg-red-500/20 text-red-400 animate-bounce' : sensorThresholds ? 'bg-emerald-500/10 text-emerald-400' : 'bg-slate-700/50 text-slate-400'}`}>
-                <Wind className="w-6 h-6" />
+              <div className={`p-2.5 rounded-xl sm:p-3 ${gasAlarm ? 'bg-red-500/20 text-red-400 animate-bounce' : sensorThresholds ? 'bg-emerald-500/10 text-emerald-400' : 'bg-slate-700/50 text-slate-400'}`}>
+                <Wind className="h-5 w-5 sm:h-6 sm:w-6" />
               </div>
             </div>
             <div className="mt-3 flex items-center text-xs text-slate-400">
@@ -1111,16 +1258,16 @@ export default function App() {
           </div>
 
           {/* Fire sensor */}
-          <div className={`relative overflow-hidden rounded-2xl border p-5 shadow-lg ${fireDetected ? 'border-red-500 bg-red-950/50' : 'border-slate-700/50 bg-[#1e293b]'}`}>
+          <div className={`relative overflow-hidden rounded-2xl border p-4 shadow-lg sm:p-5 ${fireDetected ? 'border-red-500 bg-red-950/50' : 'border-slate-700/50 bg-[#1e293b]'}`}>
             <div className="flex items-start justify-between">
               <div>
                 <p className="text-xs font-medium text-slate-400">Cảm biến lửa</p>
-                <h3 className={`mt-1 text-2xl font-bold ${fireDetected ? 'text-red-300' : 'text-white'}`}>
+                <h3 className={`mt-1 text-xl font-bold sm:text-2xl ${fireDetected ? 'text-red-300' : 'text-white'}`}>
                   {fireDetected === null ? 'Chưa có dữ liệu' : fireDetected ? 'PHÁT HIỆN LỬA' : 'An toàn'}
                 </h3>
               </div>
-              <div className={`rounded-xl p-3 ${fireDetected ? 'bg-red-500/20 text-red-400' : 'bg-emerald-500/10 text-emerald-400'}`}>
-                <Flame className="h-6 w-6" />
+              <div className={`rounded-xl p-2.5 sm:p-3 ${fireDetected ? 'bg-red-500/20 text-red-400' : 'bg-emerald-500/10 text-emerald-400'}`}>
+                <Flame className="h-5 w-5 sm:h-6 sm:w-6" />
               </div>
             </div>
             <div className={`mt-3 flex items-center text-xs font-semibold ${fireDetected === null ? 'text-slate-500' : fireDetected ? 'text-red-300' : 'text-emerald-400'}`}>
@@ -1128,28 +1275,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Flock / AI Status */}
-          <div className="bg-[#1e293b] rounded-2xl p-5 border border-slate-700/50 shadow-lg relative overflow-hidden">
-            <div className="flex justify-between items-start">
-              <div>
-                <p className="text-xs font-medium text-slate-400">Tổng Đàn Gà / Phát Hiện AI</p>
-                <h3 className="text-3xl font-bold mt-1 text-white">
-                  {detectedChickens === null ? '--' : detectedChickens.toLocaleString('vi-VN')}
-                  <span className="text-sm font-normal text-slate-400"> con</span>
-                </h3>
-              </div>
-              <div className="p-3 bg-purple-500/10 text-purple-400 rounded-xl">
-                <Cpu className="w-6 h-6" />
-              </div>
-            </div>
-            <div className="mt-3 flex items-center text-xs text-slate-400">
-              <span className="text-amber-400 font-semibold flex items-center mr-2">
-                <AlertCircle className="w-3.5 h-3.5 mr-1" />
-                {behaviorAlerts === null ? '--' : behaviorAlerts} Cảnh báo AI
-              </span>
-              (Đứng im / Tách đàn)
-            </div>
-          </div>
         </div>
 
         {isThresholdEditorOpen && (
@@ -1207,7 +1332,6 @@ export default function App() {
                   <span className={`w-2 h-2 rounded-full ${inferenceStatus.has_frame && inferenceStatus.running ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`}></span>
                   {inferenceStatus.has_frame && inferenceStatus.running ? 'LIVE' : 'ĐANG KẾT NỐI'}
                 </span>
-                <span className="bg-slate-800 text-slate-300 px-2 py-1 rounded border border-slate-700 font-mono">Py-YOLOv8 Active</span>
               </div>
             </div>
 
@@ -1225,14 +1349,10 @@ export default function App() {
               <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-black/40"></div>
               <div className="absolute inset-0 opacity-40 bg-[radial-gradient(#334155_1px,transparent_1px)] [background-size:16px_16px]"></div>
 
-              <div className="absolute bottom-3 left-3 text-[11px] font-mono text-slate-400 bg-black/60 px-2.5 py-1 rounded backdrop-blur">
-                Cam-01 | FPS: 29.4 | Temp Overlay: Normal
-              </div>
-
               { }
               <div className="absolute bottom-3 right-3 flex gap-2">
                 <button 
-                  onClick={() => setIsCameraExpanded(true)}
+                  onClick={openCameraModal}
                   title="Mở rộng camera"
                   className="bg-slate-800/80 hover:bg-slate-700 text-slate-200 px-2.5 py-1.5 rounded-lg text-xs backdrop-blur transition border border-slate-700 flex items-center gap-1.5 shadow"
                 >
@@ -1242,9 +1362,15 @@ export default function App() {
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2 mt-4 text-center">
+            <div className="grid grid-cols-2 gap-2 mt-4 text-center sm:grid-cols-4">
               <div className="bg-slate-800/50 p-2.5 rounded-xl border border-slate-700/50">
-                <p className="text-[11px] text-slate-400">Cảnh báo đứng im</p>
+                <p className="text-[11px] text-slate-400">Tổng đàn gà</p>
+                <p className="text-lg font-bold text-emerald-400">
+                  {detectedChickens === null ? '--' : `${detectedChickens.toLocaleString('vi-VN')} con`}
+                </p>
+              </div>
+              <div className="bg-slate-800/50 p-2.5 rounded-xl border border-slate-700/50">
+                <p className="text-[11px] text-slate-400">Đứng im</p>
                 <p className="text-lg font-bold text-amber-400">
                   {standingCount === null ? '--' : `${standingCount} con`}
                 </p>
@@ -1253,6 +1379,12 @@ export default function App() {
                 <p className="text-[11px] text-slate-400">Mất dấu tạm thời</p>
                 <p className="text-lg font-bold text-purple-400">
                   {temporarilyMissingCount === null ? '--' : `${temporarilyMissingCount} con`}
+                </p>
+              </div>
+              <div className="bg-slate-800/50 p-2.5 rounded-xl border border-slate-700/50">
+                <p className="text-[11px] text-slate-400">Tách đàn</p>
+                <p className="text-lg font-bold text-blue-400">
+                  {separatedCount === null ? '--' : `${separatedCount} con`}
                 </p>
               </div>
             </div>
@@ -1265,7 +1397,7 @@ export default function App() {
                 <LineChartIcon className="w-5 h-5 text-blue-400" />
                 <h2 className="font-bold text-slate-100">Biểu Đồ Thời Gian Thực</h2>
               </div>
-              <span className="text-xs text-slate-400">10 mẫu gần nhất</span>
+              <span className="text-xs text-slate-400">6 mốc gần nhất · mỗi 10 phút</span>
             </div>
 
             <div className="relative w-full h-64 mt-4">
@@ -1308,51 +1440,118 @@ export default function App() {
         </div>
 
         <div className="bg-[#1e293b] rounded-2xl border border-slate-700/50 p-5 shadow-lg">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center space-x-2">
-              <Bell className="w-5 h-5 text-amber-400" />
-              <h2 className="font-bold text-slate-100">Nhật Ký Cảnh Báo AI & Báo Động</h2>
+          <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-2">
+              <Bell className="h-5 w-5 shrink-0 text-amber-400" />
+              <div>
+                <h2 className="font-bold text-slate-100">Nhật Ký Cảnh Báo AI & Báo Động</h2>
+                <p className="mt-0.5 text-xs text-slate-400">{logs.length} sự kiện · Hiển thị đầy đủ thông tin</p>
+              </div>
             </div>
-            <button className="text-xs text-emerald-400 hover:underline">Xóa lịch sử</button>
+            <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end">
+              <div role="group" aria-label="Kiểu hiển thị nhật ký" className="inline-flex rounded-lg border border-slate-700 bg-slate-900/70 p-1">
+                <button
+                  type="button"
+                  onClick={() => setLogView('cards')}
+                  aria-pressed={logView === 'cards'}
+                  className={`min-h-9 rounded-md px-3 text-xs font-medium transition ${logView === 'cards' ? 'bg-emerald-500/15 text-emerald-300' : 'text-slate-400 hover:text-slate-200'}`}
+                >
+                  Thẻ chi tiết
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLogView('table')}
+                  aria-pressed={logView === 'table'}
+                  className={`min-h-9 rounded-md px-3 text-xs font-medium transition ${logView === 'table' ? 'bg-emerald-500/15 text-emerald-300' : 'text-slate-400 hover:text-slate-200'}`}
+                >
+                  Bảng
+                </button>
+              </div>
+              <button type="button" className="min-h-9 px-2 text-xs text-emerald-400 hover:underline">Xóa lịch sử</button>
+            </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs text-slate-300">
-              <thead className="bg-slate-800/80 text-slate-400 uppercase font-semibold text-[10px]">
-                <tr>
-                  <th className="p-3 rounded-l-lg">Thời Gian</th>
-                  <th className="p-3">Loại Cảnh Báo</th>
-                  <th className="p-3">Vị Trí / Đối Tượng</th>
-                  <th className="p-3">Mức Độ</th>
-                  <th className="p-3">Hành Động Tự Động</th>
-                  <th className="p-3 rounded-r-lg">Trạng Thái</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800">
-                {logs.length === 0 ? (
+          {logs.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-700 bg-slate-900/40 px-4 py-10 text-center text-sm text-slate-500">
+              Chưa có nhật ký trong cơ sở dữ liệu.
+            </div>
+          ) : logView === 'cards' ? (
+            <div className="grid gap-3 lg:grid-cols-2">
+              {logs.map((log) => {
+                const Icon = log.icon;
+                const urgent = log.severity === 'Nghiêm trọng' || log.severity === 'Cao';
+                return (
+                  <article
+                    key={log.id}
+                    className={`min-w-0 rounded-xl border border-slate-700/70 border-l-4 bg-slate-900/55 p-4 transition hover:bg-slate-900/80 ${urgent ? 'border-l-red-500' : 'border-l-emerald-500/60'}`}
+                  >
+                    <div className="flex items-start gap-3">
+                      <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-800 ${log.iconColor}`}>
+                        <Icon className="h-5 w-5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-300">{log.category}</span>
+                          <span className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${log.severityBg}`}>{log.severity}</span>
+                          <span className={`ml-auto text-[11px] ${log.statusColor}`}>{log.status}</span>
+                        </div>
+                        <h3 className={`mt-2 break-words text-sm font-semibold leading-5 ${log.textColor}`}>{log.type}</h3>
+                        <p className="mt-1 text-[11px] text-slate-500">{log.time}</p>
+                      </div>
+                    </div>
+
+                    {log.description && (
+                      <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-slate-300">{log.description}</p>
+                    )}
+
+                    {(log.location || log.sensor || log.sensorValue || log.device || log.camera || log.confidence || log.condition || log.action || log.recommendation) && (
+                      <dl className="mt-3 grid grid-cols-1 gap-2 border-t border-slate-700/70 pt-3 text-xs sm:grid-cols-2">
+                        {log.location && <div className="min-w-0"><dt className="text-slate-500">Vị trí / Đối tượng</dt><dd className="mt-0.5 break-words text-slate-200">{log.location}</dd></div>}
+                        {log.sensor && <div className="min-w-0"><dt className="text-slate-500">Cảm biến</dt><dd className="mt-0.5 break-words text-slate-200">{log.sensor}</dd></div>}
+                        {log.sensorValue !== '' && log.sensorValue !== null && log.sensorValue !== undefined && <div className="min-w-0"><dt className="text-slate-500">Giá trị ghi nhận</dt><dd className="mt-0.5 break-words text-slate-200">{log.sensorValue}</dd></div>}
+                        {log.device && <div className="min-w-0"><dt className="text-slate-500">Thiết bị</dt><dd className="mt-0.5 break-words text-slate-200">{log.device}</dd></div>}
+                        {log.camera && <div className="min-w-0"><dt className="text-slate-500">Camera</dt><dd className="mt-0.5 break-words text-slate-200">{log.camera}</dd></div>}
+                        {log.confidence && <div className="min-w-0"><dt className="text-slate-500">Độ chính xác</dt><dd className="mt-0.5 break-words text-slate-200">{log.confidence}</dd></div>}
+                        {log.condition && <div className="min-w-0 sm:col-span-2"><dt className="text-slate-500">Điều kiện kích hoạt</dt><dd className="mt-0.5 break-words text-slate-200">{log.condition}</dd></div>}
+                        {log.action && <div className="min-w-0"><dt className="text-slate-500">Hành động</dt><dd className="mt-0.5 break-words text-slate-200">{log.action}</dd></div>}
+                        {log.recommendation && <div className="min-w-0 sm:col-span-2"><dt className="text-slate-500">Đề xuất xử lý</dt><dd className="mt-0.5 whitespace-pre-wrap break-words text-slate-200">{log.recommendation}</dd></div>}
+                      </dl>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[760px] text-left text-xs text-slate-300">
+                <thead className="bg-slate-800/80 text-[10px] font-semibold uppercase text-slate-400">
                   <tr>
-                    <td colSpan={6} className="p-8 text-center text-slate-500">
-                      Chưa có nhật ký trong cơ sở dữ liệu.
-                    </td>
+                    <th className="rounded-l-lg p-3">Thời Gian</th>
+                    <th className="p-3">Loại Cảnh Báo</th>
+                    <th className="p-3">Vị Trí / Đối Tượng</th>
+                    <th className="p-3">Mức Độ</th>
+                    <th className="p-3">Hành Động Tự Động</th>
+                    <th className="rounded-r-lg p-3">Trạng Thái</th>
                   </tr>
-                ) : logs.map((log) => {
-                  const Icon = log.icon;
-                  return (
-                    <tr key={log.id} className={`hover:bg-slate-800/40 transition ${log.severity === 'Nghiêm trọng' || log.severity === 'Cao' ? 'bg-red-950/20' : ''}`}>
-                      <td className="p-3 font-mono text-slate-400">{log.time}</td>
-                      <td className={`p-3 font-medium flex items-center gap-1.5 ${log.textColor}`}>
-                        <Icon className={`w-4 h-4 ${log.iconColor}`} /> {log.type}
-                      </td>
-                      <td className="p-3">{log.location}</td>
-                      <td className="p-3"><span className={`px-2 py-0.5 rounded font-semibold ${log.severityBg}`}>{log.severity}</span></td>
-                      <td className="p-3 text-slate-400">{log.action}</td>
-                      <td className="p-3"><span className={log.statusColor}>{log.status}</span></td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-800">
+                  {logs.map((log) => {
+                    const Icon = log.icon;
+                    return (
+                      <tr key={log.id} className={`transition hover:bg-slate-800/40 ${log.severity === 'Nghiêm trọng' || log.severity === 'Cao' ? 'bg-red-950/20' : ''}`}>
+                        <td className="p-3 font-mono text-slate-400">{log.time}</td>
+                        <td className={`p-3 font-medium ${log.textColor}`}><span className="flex items-center gap-1.5"><Icon className={`h-4 w-4 shrink-0 ${log.iconColor}`} />{log.type}</span></td>
+                        <td className="p-3">{log.location || '--'}</td>
+                        <td className="p-3"><span className={`rounded px-2 py-0.5 font-semibold ${log.severityBg}`}>{log.severity}</span></td>
+                        <td className="p-3 text-slate-400">{log.action || log.recommendation || '--'}</td>
+                        <td className="p-3"><span className={log.statusColor}>{log.status}</span></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
 
         {/* Demostration Simulation Toolset */}
@@ -1376,11 +1575,11 @@ export default function App() {
         {}
         {/* Modal Camera Phóng To & Thu Phóng Chi Tiết */}
         {isCameraExpanded && (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-2 sm:p-3 animate-fadeIn">
-            <div className="bg-[#1e293b] border border-slate-700/80 rounded-2xl w-full max-w-[98vw] max-h-[98vh] flex flex-col overflow-hidden shadow-2xl">
+          <div className="!mt-0 fixed inset-0 z-[70] flex h-[100dvh] w-screen items-center justify-center overflow-hidden bg-black p-0 backdrop-blur-md animate-fadeIn sm:p-2">
+            <div role="dialog" aria-modal="true" aria-label="Camera AI giám sát mở rộng" className="relative flex h-full w-full flex-col overflow-hidden bg-black shadow-2xl lg:max-h-[98vh] lg:max-w-[98vw] lg:rounded-2xl lg:border lg:border-slate-700/80 lg:bg-[#1e293b]">
               
               {/* Modal Header */}
-              <div className="px-5 py-4 bg-slate-900/90 border-b border-slate-700/80 flex items-center justify-between">
+              <div className="hidden items-center justify-between border-b border-slate-700/80 bg-slate-900/90 px-5 py-4 lg:flex">
                 <div className="flex items-center space-x-3">
                   <div className="p-2 bg-emerald-500/20 text-emerald-400 rounded-xl">
                     <Video className="w-5 h-5" />
@@ -1438,65 +1637,46 @@ export default function App() {
               </div>
 
               {/* Modal Stream Body with Dynamic Zoom Transform */}
-              <div className="flex-1 overflow-auto bg-slate-950 relative min-h-[350px] sm:min-h-[480px] flex items-center justify-center p-2 sm:p-3">
+              <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black p-0 lg:min-h-[480px] lg:overflow-auto lg:bg-slate-950 lg:p-3">
                 <div 
-                  className="relative w-full max-w-[96vw] aspect-video rounded-xl overflow-hidden border border-slate-800 shadow-2xl transition-transform duration-200 ease-out origin-center"
+                  className="relative h-full w-full overflow-hidden shadow-2xl transition-transform duration-200 ease-out origin-center lg:h-auto lg:max-w-[96vw] lg:aspect-video lg:rounded-xl lg:border lg:border-slate-800"
                   style={{ transform: `scale(${zoomLevel})` }}
                 >
                   <img
                     src={videoStreamUrl}
                     alt="Luồng camera trực tiếp đã được AI phân tích"
-                    className="absolute inset-0 w-full h-full object-contain"
+                    className="absolute inset-0 h-full w-full object-contain"
                   />
                   {(!inferenceStatus.has_frame || !inferenceStatus.running) && (
-                    <div className="absolute inset-x-3 top-3 z-10 rounded-lg border border-slate-700 bg-slate-950/90 px-3 py-2 text-xs text-slate-200" role={inferenceStatus.last_error ? 'alert' : 'status'}>
+                    <div className="absolute left-3 right-16 top-3 z-10 rounded-lg border border-slate-700 bg-slate-950/90 px-3 py-2 text-xs text-slate-200 lg:right-3" role={inferenceStatus.last_error ? 'alert' : 'status'}>
                       {inferenceStatus.last_error || (inferenceStatus.has_frame ? 'Luồng camera đã dừng.' : 'Đang khởi tạo camera và mô hình AI...')}
                     </div>
                   )}
                   {/* Grid Overlay */}
-                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-black/40"></div>
-                  <div className="absolute inset-0 opacity-30 bg-[radial-gradient(#334155_1px,transparent_1px)] [background-size:20px_20px]"></div>
+                  <div className="pointer-events-none absolute inset-0 hidden bg-gradient-to-t from-slate-950 via-transparent to-black/40 lg:block"></div>
+                  <div className="pointer-events-none absolute inset-0 hidden bg-[radial-gradient(#334155_1px,transparent_1px)] opacity-30 [background-size:20px_20px] lg:block"></div>
 
-                  {/* AI Detection Boxes */}
-                  <div className="absolute top-[35%] left-[25%] w-20 h-20 border-2 border-emerald-500/80 bg-emerald-500/10 rounded-lg flex flex-col justify-between p-1 shadow-lg">
-                    <span className="bg-emerald-500 text-[10px] text-black font-bold px-1.5 py-0.5 rounded w-max shadow">Chicken 98%</span>
-                    <span className="text-[9px] text-emerald-300 font-mono">Bình thường</span>
-                  </div>
-
-                  <div className="absolute top-[50%] left-[55%] w-24 h-24 border-2 border-amber-500 bg-amber-500/20 rounded-lg flex flex-col justify-between p-1 animate-pulse shadow-lg">
-                    <span className="bg-amber-500 text-[10px] text-black font-bold px-1.5 py-0.5 rounded w-max shadow">⚠️ Đứng im 12p</span>
-                    <div className="text-right">
-                      <p className="text-[9px] text-amber-300 font-mono">ID: #G-084</p>
-                      <p className="text-[8px] text-slate-300 font-mono">Thân nhiệt: 41.2°C</p>
-                    </div>
-                  </div>
-
-                  <div className="absolute top-[20%] right-[15%] w-20 h-20 border-2 border-purple-500 bg-purple-500/20 rounded-lg flex flex-col justify-between p-1 shadow-lg">
-                    <span className="bg-purple-500 text-[10px] text-white font-bold px-1.5 py-0.5 rounded w-max shadow">⚠️ Tách đàn</span>
-                    <div className="text-right">
-                      <p className="text-[9px] text-purple-300 font-mono">ID: #G-102</p>
-                      <p className="text-[8px] text-slate-300 font-mono">Khoảng cách: 2.8m</p>
-                    </div>
-                  </div>
-
-                  {/* Live Stream Overlay Details */}
-                  <div className="absolute bottom-3 left-3 text-xs font-mono text-slate-300 bg-black/70 px-3 py-1.5 rounded-lg backdrop-blur border border-slate-800 flex items-center gap-3">
-                    <span className="text-emerald-400 font-bold flex items-center gap-1">
-                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span> LIVE
-                    </span>
-                    <span>FPS: 29.8</span>
-                    <span>Độ trễ AI: 12ms</span>
-                    <span>Phát hiện: 42 gà</span>
-                  </div>
-
-                  <div className="absolute top-3 right-3 text-xs font-mono text-slate-300 bg-black/70 px-3 py-1.5 rounded-lg backdrop-blur border border-slate-800">
-                    Khung hình: 1920x1080
-                  </div>
                 </div>
               </div>
 
+              <button
+                type="button"
+                onClick={closeCameraModal}
+                aria-label="Đóng camera toàn màn hình"
+                className="absolute right-3 top-[calc(env(safe-area-inset-top)+0.75rem)] z-20 flex h-11 w-11 items-center justify-center rounded-full border border-white/20 bg-slate-950/70 text-white shadow-lg backdrop-blur lg:hidden"
+              >
+                <X className="h-5 w-5" />
+              </button>
+              {cameraNeedsManualLandscape && (
+                <p className="absolute inset-x-0 bottom-5 z-20 flex justify-center px-4 landscape:hidden">
+                  <span className="rounded-full border border-white/20 bg-slate-950/75 px-4 py-2 text-center text-xs font-medium text-white shadow-lg backdrop-blur">
+                    Xoay điện thoại ngang để xem toàn màn hình
+                  </span>
+                </p>
+              )}
+
               {/* Modal Footer Info Panel */}
-              <div className="px-5 py-3 bg-slate-900 border-t border-slate-700/80 flex flex-wrap items-center justify-between text-xs text-slate-300 gap-3">
+              <div className="hidden flex-wrap items-center justify-between gap-3 border-t border-slate-700/80 bg-slate-900 px-5 py-3 text-xs text-slate-300 lg:flex">
                 <div className="flex items-center space-x-4">
                   <span className="flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>

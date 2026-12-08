@@ -12,6 +12,10 @@
 }
 
 @layer components {
+  .page-gutters {
+    @apply px-2 py-4 sm:px-4 sm:py-6 lg:px-5;
+  }
+
   /* Custom pulse animations for critical alerts */
   @keyframes pulse-danger {
     0%, 100% {
@@ -45,6 +49,15 @@
     .toast-enter {
       animation-duration: 1ms;
     }
+  }
+}
+
+@media (max-width: 639px) {
+  [class~="text-xs"],
+  [class~="text-[10px]"],
+  [class~="text-[11px]"] {
+    font-size: 0.8125rem;
+    line-height: 1.25rem;
   }
 }
 
