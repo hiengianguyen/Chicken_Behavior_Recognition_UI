@@ -3,8 +3,7 @@ import {
   Bird, AlertTriangle, Thermometer, Droplets, Wind,
   CheckCircle, ShieldCheck, AlertCircle, Video, Maximize, 
   LineChart as LineChartIcon, Bell, UserMinus, CheckCircle2, Sliders,
-  X, Menu, ZoomIn, ZoomOut, RotateCcw, Power, LayoutDashboard, Eye, Zap, Workflow, Flame,
-  Circle, Square
+  X, Menu, Power, LayoutDashboard, Eye, Zap, Workflow, Flame
 } from 'lucide-react';
 import { 
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer 
@@ -253,23 +252,6 @@ const latestDataUrl = `${API_ROOT}/latest-data`;
 const inferenceStatusUrl = `${API_ROOT}/status`;
 const sensorDataUrl = `${API_ROOT}/sensor`;
 
-function getRecordingMimeType() {
-  const mimeTypes = [
-    'video/webm;codecs=vp9,opus',
-    'video/webm;codecs=vp8,opus',
-    'video/webm',
-    'video/mp4'
-  ];
-
-  return mimeTypes.find((mimeType) => MediaRecorder.isTypeSupported(mimeType)) || '';
-}
-
-function formatRecordingDuration(seconds) {
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = seconds % 60;
-  return `${String(minutes).padStart(2, '0')}:${String(remainingSeconds).padStart(2, '0')}`;
-}
-
 export default function App() {
   const [time, setTime] = useState(new Date());
   const lastSensorSampleId = useRef(null);
@@ -300,21 +282,6 @@ export default function App() {
   
   // Trạng thái cửa sổ camera và thu phóng
   const [isCameraExpanded, setIsCameraExpanded] = useState(false);
-  const [zoomLevel, setZoomLevel] = useState(1);
-  const [cameraNeedsManualLandscape, setCameraNeedsManualLandscape] = useState(false);
-  const [isRecording, setIsRecording] = useState(false);
-  const [recordingDuration, setRecordingDuration] = useState(0);
-  const [recordingError, setRecordingError] = useState(null);
-  const [recordingStatus, setRecordingStatus] = useState('');
-  const streamImageRef = useRef(null);
-  const recordingCanvasRef = useRef(null);
-  const mediaRecorderRef = useRef(null);
-  const recordingStreamRef = useRef(null);
-  const recordingChunksRef = useRef([]);
-  const recordingAnimationFrameRef = useRef(null);
-  const recordingTimerRef = useRef(null);
-  const recordingStartedAtRef = useRef(0);
-  const recordingUrlRef = useRef(null);
 
   useEffect(() => {
     if (!isCameraExpanded) return undefined;
@@ -337,174 +304,12 @@ export default function App() {
     type: 'info' // Loại thông báo
   });
 
-  // Xử lý thu phóng
-  const handleZoomIn = () => setZoomLevel(prev => Math.min(Number((prev + 0.25).toFixed(2)), 3));
-  const handleZoomOut = () => setZoomLevel(prev => Math.max(Number((prev - 0.25).toFixed(2)), 1));
-  const handleResetZoom = () => setZoomLevel(1);
-
-  const stopRecording = () => {
-    if (recordingTimerRef.current) {
-      clearInterval(recordingTimerRef.current);
-      recordingTimerRef.current = null;
-    }
-    if (recordingAnimationFrameRef.current) {
-      cancelAnimationFrame(recordingAnimationFrameRef.current);
-      recordingAnimationFrameRef.current = null;
-    }
-
-    const recorder = mediaRecorderRef.current;
-    if (recorder && recorder.state !== 'inactive') {
-      recorder.stop();
-    }
-    setIsRecording(false);
-  };
-
-  const startRecording = () => {
-    setRecordingError(null);
-    setRecordingStatus('');
-
-    if (typeof MediaRecorder === 'undefined') {
-      setRecordingError('Trình duyệt này không hỗ trợ ghi video.');
-      return;
-    }
-
-    const image = streamImageRef.current;
-    const canvas = recordingCanvasRef.current;
-    if (!image || !canvas || typeof canvas.captureStream !== 'function') {
-      setRecordingError('Không thể khởi tạo bộ ghi video.');
-      return;
-    }
-
-    const context = canvas.getContext('2d', { alpha: false });
-    if (!context) {
-      setRecordingError('Không thể khởi tạo bộ ghi video.');
-      return;
-    }
-
-    canvas.width = image.naturalWidth || 1280;
-    canvas.height = image.naturalHeight || 720;
-    context.fillStyle = '#000';
-    context.fillRect(0, 0, canvas.width, canvas.height);
-
-    const stream = canvas.captureStream(30);
-    const mimeType = getRecordingMimeType();
-    let recorder;
-
-    try {
-      recorder = new MediaRecorder(stream, mimeType ? { mimeType } : {});
-    } catch (error) {
-      stream.getTracks().forEach((track) => track.stop());
-      setRecordingError('Không thể khởi tạo bộ ghi video.');
-      return;
-    }
-
-    recordingChunksRef.current = [];
-    recordingStreamRef.current = stream;
-    mediaRecorderRef.current = recorder;
-
-    recorder.ondataavailable = (event) => {
-      if (event.data.size > 0) recordingChunksRef.current.push(event.data);
-    };
-
-    recorder.onerror = () => {
-      setRecordingError('Đã xảy ra lỗi khi ghi video.');
-      stopRecording();
-      stream.getTracks().forEach((track) => track.stop());
-    };
-
-    recorder.onstop = () => {
-      const chunks = recordingChunksRef.current;
-      const blob = new Blob(chunks, { type: recorder.mimeType || 'video/webm' });
-      stream.getTracks().forEach((track) => track.stop());
-      recordingStreamRef.current = null;
-      mediaRecorderRef.current = null;
-      setIsRecording(false);
-
-      if (blob.size === 0) {
-        setRecordingError('Không có dữ liệu video để xuất.');
-        return;
-      }
-
-      if (recordingUrlRef.current) {
-        URL.revokeObjectURL(recordingUrlRef.current);
-      }
-
-      const url = URL.createObjectURL(blob);
-      const extension = blob.type.includes('mp4') ? 'mp4' : 'webm';
-      const filename = `camera-ai-${new Date().toISOString().replace(/[:.]/g, '-')}.${extension}`;
-      const downloadLink = document.createElement('a');
-      downloadLink.href = url;
-      downloadLink.download = filename;
-      downloadLink.style.display = 'none';
-      document.body.appendChild(downloadLink);
-      downloadLink.click();
-      downloadLink.remove();
-      recordingUrlRef.current = url;
-      setRecordingStatus('Đã xuất video và tải xuống.');
-      window.setTimeout(() => {
-        URL.revokeObjectURL(url);
-        if (recordingUrlRef.current === url) recordingUrlRef.current = null;
-      }, 1000);
-    };
-
-    const drawFrame = () => {
-      context.fillRect(0, 0, canvas.width, canvas.height);
-      if (image.complete && image.naturalWidth > 0) {
-        context.drawImage(image, 0, 0, canvas.width, canvas.height);
-      }
-      recordingAnimationFrameRef.current = requestAnimationFrame(drawFrame);
-    };
-
-    try {
-      recorder.start(1000);
-      drawFrame();
-      recordingStartedAtRef.current = Date.now();
-      setRecordingDuration(0);
-      setIsRecording(true);
-      recordingTimerRef.current = window.setInterval(() => {
-        setRecordingDuration(Math.floor((Date.now() - recordingStartedAtRef.current) / 1000));
-      }, 250);
-    } catch (error) {
-      if (recordingAnimationFrameRef.current) {
-        cancelAnimationFrame(recordingAnimationFrameRef.current);
-        recordingAnimationFrameRef.current = null;
-      }
-      stream.getTracks().forEach((track) => track.stop());
-      recordingStreamRef.current = null;
-      mediaRecorderRef.current = null;
-      setRecordingError('Không thể bắt đầu ghi video.');
-    }
-  };
-
-  const toggleRecording = () => {
-    if (mediaRecorderRef.current?.state === 'recording') {
-      stopRecording();
-    } else {
-      startRecording();
-    }
-  };
-
-  useEffect(() => () => {
-    if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
-    if (recordingAnimationFrameRef.current) cancelAnimationFrame(recordingAnimationFrameRef.current);
-
-    const recorder = mediaRecorderRef.current;
-    if (recorder && recorder.state !== 'inactive') {
-      recorder.onstop = null;
-      recorder.stop();
-    }
-    recordingStreamRef.current?.getTracks().forEach((track) => track.stop());
-    if (recordingUrlRef.current) URL.revokeObjectURL(recordingUrlRef.current);
-  }, []);
-
   const openCameraModal = async () => {
     setIsCameraExpanded(true);
-    setCameraNeedsManualLandscape(await requestLandscapeForCamera());
+    await requestLandscapeForCamera();
   };
   const closeCameraModal = () => {
     setIsCameraExpanded(false);
-    setZoomLevel(1);
-    setCameraNeedsManualLandscape(false);
     unlockCameraOrientation();
   };
 
@@ -1483,23 +1288,11 @@ export default function App() {
                   <span className={`w-2 h-2 rounded-full ${inferenceStatus.has_frame && inferenceStatus.running ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`}></span>
                   {inferenceStatus.has_frame && inferenceStatus.running ? 'LIVE' : 'ĐANG KẾT NỐI'}
                 </span>
-                <button
-                  type="button"
-                  onClick={toggleRecording}
-                  aria-pressed={isRecording}
-                  title={isRecording ? 'Dừng quay video' : 'Quay video luồng camera'}
-                  className={`flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-semibold transition ${isRecording ? 'border-red-500/50 bg-red-500/20 text-red-300 hover:bg-red-500/30' : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'}`}
-                >
-                  {isRecording ? <Square className="h-3.5 w-3.5 fill-current" /> : <Circle className="h-3.5 w-3.5 fill-current" />}
-                  {isRecording ? `Dừng ${formatRecordingDuration(recordingDuration)}` : 'Quay video'}
-                </button>
               </div>
             </div>
 
             <div className="relative bg-slate-950 rounded-xl aspect-video overflow-hidden border border-slate-800 flex items-center justify-center group">
               <img
-                ref={streamImageRef}
-                crossOrigin="anonymous"
                 src={videoStreamUrl}
                 alt="Luồng camera trực tiếp đã được AI phân tích"
                 className="absolute inset-0 w-full h-full object-cover"
@@ -1524,13 +1317,6 @@ export default function App() {
                 </button>
               </div>
             </div>
-
-            {(recordingError || recordingStatus) && (
-              <p aria-live="polite" className={`mt-3 text-xs ${recordingError ? 'text-red-400' : 'text-emerald-400'}`}>
-                {recordingError || recordingStatus}
-              </p>
-            )}
-            <canvas ref={recordingCanvasRef} className="hidden" aria-hidden="true" />
 
             <div className="grid grid-cols-2 gap-2 mt-4 text-center sm:grid-cols-4">
               <div className="bg-slate-800/50 p-2.5 rounded-xl border border-slate-700/50">
@@ -1759,99 +1545,16 @@ export default function App() {
         {}
         {/* Cửa sổ camera phóng to */}
         {isCameraExpanded && (
-          <div className="!mt-0 fixed inset-0 z-[70] flex h-[100dvh] w-screen items-center justify-center overflow-hidden bg-black p-0 backdrop-blur-md animate-fadeIn sm:p-2">
-            <div role="dialog" aria-modal="true" aria-label="Camera AI giám sát mở rộng" className="relative flex h-full w-full flex-col overflow-hidden bg-black shadow-2xl lg:max-h-[98vh] lg:max-w-[98vw] lg:rounded-2xl lg:border lg:border-slate-700/80 lg:bg-[#1e293b]">
-              
-              {/* Đầu cửa sổ */}
-              <div className="hidden items-center justify-between border-b border-slate-700/80 bg-slate-900/90 px-5 py-4 lg:flex">
-                <div className="flex items-center space-x-3">
-                  <div className="p-2 bg-emerald-500/20 text-emerald-400 rounded-xl">
-                    <Video className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="font-bold text-white text-base sm:text-lg flex items-center gap-2">
-                      Camera AI Giám Sát Chi Tiết - Cam 01
-                      <span className="text-xs bg-emerald-500/20 text-emerald-400 px-2 py-0.5 rounded border border-emerald-500/30 font-normal">
-                        FHD 1080p
-                      </span>
-                    </h3>
-                    <p className="text-xs text-slate-400">Chế độ xem mở rộng & Phân tích hành vi đàn gà theo thời gian thực</p>
-                  </div>
-                </div>
-
-                {/* Thanh công cụ */}
-                <div className="flex items-center space-x-2">
-                  <div className="flex items-center bg-slate-800 rounded-lg border border-slate-700 p-1 text-xs">
-                    <button 
-                      onClick={handleZoomOut} 
-                      disabled={zoomLevel <= 1}
-                      title="Thu nhỏ"
-                      className="p-1.5 text-slate-300 hover:text-white disabled:opacity-30 hover:bg-slate-700 rounded transition"
-                    >
-                      <ZoomOut className="w-4 h-4" />
-                    </button>
-                    <span className="px-2 font-mono font-semibold text-emerald-400 min-w-[55px] text-center">
-                      {Math.round(zoomLevel * 100)}%
-                    </span>
-                    <button 
-                      onClick={handleZoomIn} 
-                      disabled={zoomLevel >= 3}
-                      title="Phóng to"
-                      className="p-1.5 text-slate-300 hover:text-white disabled:opacity-30 hover:bg-slate-700 rounded transition"
-                    >
-                      <ZoomIn className="w-4 h-4" />
-                    </button>
-                    <button 
-                      onClick={handleResetZoom}
-                      title="Đặt lại độ thu phóng"
-                      className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-700 rounded transition border-l border-slate-700 ml-1"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  <button 
-                    onClick={closeCameraModal} 
-                    className="p-2 bg-slate-800 hover:bg-red-500/20 hover:text-red-400 text-slate-400 rounded-lg transition border border-slate-700"
-                    title="Đóng (ESC)"
-                  >
-                    <X className="w-5 h-5" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={toggleRecording}
-                    aria-pressed={isRecording}
-                    title={isRecording ? 'Dừng quay video' : 'Quay video luồng camera'}
-                    className={`flex min-h-10 items-center gap-2 rounded-lg border px-3 text-xs font-semibold transition ${isRecording ? 'border-red-500/50 bg-red-500/20 text-red-300 hover:bg-red-500/30' : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'}`}
-                  >
-                    {isRecording ? <Square className="h-4 w-4 fill-current" /> : <Circle className="h-4 w-4 fill-current" />}
-                    {isRecording ? `Dừng ${formatRecordingDuration(recordingDuration)}` : 'Quay video'}
-                  </button>
-                </div>
-              </div>
-
+          <div className="!mt-0 fixed inset-0 z-[70] flex h-[100dvh] w-screen items-center justify-center overflow-hidden bg-black p-0 animate-fadeIn">
+            <div role="dialog" aria-modal="true" aria-label="Camera AI giám sát mở rộng" className="relative flex h-full w-full flex-col overflow-hidden bg-black">
               {/* Nội dung luồng camera */}
-              <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black p-0 lg:min-h-[480px] lg:overflow-auto lg:bg-slate-950 lg:p-3">
-                <div 
-                  className="relative h-full w-full overflow-hidden shadow-2xl transition-transform duration-200 ease-out origin-center lg:h-auto lg:max-w-[96vw] lg:aspect-video lg:rounded-xl lg:border lg:border-slate-800"
-                  style={{ transform: `scale(${zoomLevel})` }}
-                >
+              <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black p-0">
+                <div className="relative h-full w-full overflow-hidden bg-black">
                   <img
-                    crossOrigin="anonymous"
                     src={videoStreamUrl}
                     alt="Luồng camera trực tiếp đã được AI phân tích"
                     className="absolute inset-0 h-full w-full object-contain"
                   />
-                  {(!inferenceStatus.has_frame || !inferenceStatus.running) && (
-                    <div className="absolute left-3 right-16 top-3 z-10 rounded-lg border border-slate-700 bg-slate-950/90 px-3 py-2 text-xs text-slate-200 lg:right-3" role={inferenceStatus.last_error ? 'alert' : 'status'}>
-                      {inferenceStatus.last_error || (inferenceStatus.has_frame ? 'Luồng camera đã dừng.' : 'Đang khởi tạo camera và mô hình AI...')}
-                    </div>
-                  )}
-                  {/* Lưới nền */}
-                  <div className="pointer-events-none absolute inset-0 hidden bg-gradient-to-t from-slate-950 via-transparent to-black/40 lg:block"></div>
-                  <div className="pointer-events-none absolute inset-0 hidden bg-[radial-gradient(#334155_1px,transparent_1px)] opacity-30 [background-size:20px_20px] lg:block"></div>
-
                 </div>
               </div>
 
@@ -1859,35 +1562,10 @@ export default function App() {
                 type="button"
                 onClick={closeCameraModal}
                 aria-label="Đóng camera toàn màn hình"
-                className="absolute right-3 top-[calc(env(safe-area-inset-top)+0.75rem)] z-20 flex h-11 w-11 items-center justify-center rounded-full border border-white/20 bg-slate-950/70 text-white shadow-lg backdrop-blur lg:hidden"
+                className="absolute right-3 top-[calc(env(safe-area-inset-top)+0.75rem)] z-20 flex h-11 w-11 items-center justify-center rounded-full border border-white/20 bg-slate-950/70 text-white shadow-lg backdrop-blur"
               >
                 <X className="h-5 w-5" />
               </button>
-              {cameraNeedsManualLandscape && (
-                <p className="absolute inset-x-0 bottom-5 z-20 flex justify-center px-4 landscape:hidden">
-                  <span className="rounded-full border border-white/20 bg-slate-950/75 px-4 py-2 text-center text-xs font-medium text-white shadow-lg backdrop-blur">
-                    Xoay điện thoại ngang để xem toàn màn hình
-                  </span>
-                </p>
-              )}
-
-              {/* Thông tin cuối cửa sổ */}
-              <div className="hidden flex-wrap items-center justify-between gap-3 border-t border-slate-700/80 bg-slate-900 px-5 py-3 text-xs text-slate-300 lg:flex">
-                <div className="flex items-center space-x-4">
-                  <span className="flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
-                    Khỏe mạnh: <strong className="text-white">1,243</strong>
-                  </span>
-                  <span className="flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
-                    Cảnh báo bất thường: <strong className="text-amber-400">2</strong>
-                  </span>
-                </div>
-                <div className="flex items-center space-x-2">
-                  <span className="text-slate-400">Sử dụng thanh công cụ để phóng to tối đa 300% và soi rõ từng vùng chuồng.</span>
-                </div>
-              </div>
-
             </div>
           </div>
         )}
