@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Bolt, Check, Clock3, DollarSign, Pencil, X, Zap } from 'lucide-react';
+import { Bolt, Check, Clock3, Database, DollarSign, Pencil, X, Zap } from 'lucide-react';
 import {
   Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis
 } from 'recharts';
-import { fetchCollection, saveRecord } from '../src/api.js';
+import { fetchCollection, saveRecord, seedSampleData } from '../src/api.js';
 
 const getDayKey = (date) => {
   const year = date.getFullYear();
@@ -54,6 +54,7 @@ export default function PowerDashboard({ trackingOnly = false }) {
   const [draftWattage, setDraftWattage] = useState('');
   const [wattageConfirmation, setWattageConfirmation] = useState(null);
   const [saveMessage, setSaveMessage] = useState('');
+  const [isSeeding, setIsSeeding] = useState(false);
   const [history, setHistory] = useState([]);
   const [isLoaded, setIsLoaded] = useState(false);
   const devicesRef = useRef([]);
@@ -309,6 +310,28 @@ export default function PowerDashboard({ trackingOnly = false }) {
       .catch(() => setSaveMessage('Không lưu được đơn giá điện.'));
   };
 
+  const seedPowerSampleData = async () => {
+    setIsSeeding(true);
+    setSaveMessage('');
+    try {
+      const result = await seedSampleData('power');
+      const powerRecords = result.items.power;
+      const historyRecords = result.items.historyPower;
+      const nextRate = Number(powerRecords[0]?.tariffRate) || 0;
+      setDevices(powerRecords);
+      setHistory(historyRecords);
+      setTariffRate(nextRate);
+      setDraftRate(String(nextRate));
+      devicesRef.current = powerRecords;
+      trackerRef.current = { at: Date.now(), day: getDayKey(new Date()) };
+      setSaveMessage(`Đã lưu ${powerRecords.length} dữ liệu điện năng và ${historyRecords.length} ngày lịch sử.`);
+    } catch (error) {
+      setSaveMessage(`Không tạo được dữ liệu mẫu điện năng: ${error.message}`);
+    } finally {
+      setIsSeeding(false);
+    }
+  };
+
   if (trackingOnly) return null;
 
   return (
@@ -320,14 +343,25 @@ export default function PowerDashboard({ trackingOnly = false }) {
             <h1 className="text-2xl font-bold text-white">Điện năng & chi phí</h1>
             <p className="mt-1 text-sm text-slate-400">Theo dõi mức tiêu thụ và chi phí điện của thiết bị</p>
           </div>
-          <button
-            type="button"
-            onClick={openTariffDialog}
-            className="inline-flex min-h-11 items-center justify-center gap-2 self-start rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 text-sm font-semibold text-emerald-300 transition hover:bg-emerald-500/20 sm:self-auto"
-          >
-            <Pencil className="h-4 w-4" />
-            Đơn giá: {tariffRate.toLocaleString('vi-VN')} đ/kWh
-          </button>
+          <div className="flex flex-wrap gap-2 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={seedPowerSampleData}
+              disabled={isSeeding}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-4 text-sm font-semibold text-cyan-300 transition hover:bg-cyan-500/20 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <Database className="h-4 w-4" />
+              {isSeeding ? 'Đang tạo dữ liệu mẫu...' : 'Tạo dữ liệu mẫu điện năng'}
+            </button>
+            <button
+              type="button"
+              onClick={openTariffDialog}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 text-sm font-semibold text-emerald-300 transition hover:bg-emerald-500/20"
+            >
+              <Pencil className="h-4 w-4" />
+              Đơn giá: {tariffRate.toLocaleString('vi-VN')} đ/kWh
+            </button>
+          </div>
         </header>
         {saveMessage && <p role="status" className="-mt-4 text-xs text-slate-400">{saveMessage}</p>}
 

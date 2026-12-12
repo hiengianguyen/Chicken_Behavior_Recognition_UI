@@ -1,17 +1,10 @@
 import React from 'react';
 import {
-  ArrowRight, CalendarClock, Clock3, Fan, Flame, Lightbulb, PanelsTopLeft,
-  Thermometer, ToggleLeft, Utensils, Wind
+  ArrowRight, CalendarClock, Clock3, Database, Fan, Flame, PanelsTopLeft,
+  Thermometer, ToggleLeft
 } from 'lucide-react';
 import { DEVICE_NAMES } from './deviceCatalog';
-import { saveRecord } from '../src/api.js';
-
-const FEED_DURATION_OPTIONS = [
-  { seconds: 10, amountKg: 1 },
-  { seconds: 20, amountKg: 2 },
-  { seconds: 30, amountKg: 3 },
-  { seconds: 60, amountKg: 6 }
-];
+import { saveRecord, seedSampleData } from '../src/api.js';
 
 export default function DeviceControls({
   rules,
@@ -29,21 +22,11 @@ export default function DeviceControls({
   onHeaterPowerChange,
   heaterRelayOn,
   setHeaterRelayOn,
-  mistOn,
-  setMistOn,
-  lightOn,
-  setLightOn,
-  feederOn,
-  onDispenseFeed,
-  onStopDispenseFeed,
-  feedDispensing,
-  feedMessage,
   onNavigate
 }) {
   const sortedRules = [...rules].sort((first, second) => Number(second.enabled) - Number(first.enabled));
   const [saveMessage, setSaveMessage] = React.useState('');
-  const [selectedFeedDuration, setSelectedFeedDuration] = React.useState('');
-  const [feedSelectionError, setFeedSelectionError] = React.useState('');
+  const [isSeeding, setIsSeeding] = React.useState(false);
   const [pendingRelayOff, setPendingRelayOff] = React.useState(null);
   const cancelRelayOffRef = React.useRef(null);
 
@@ -68,6 +51,19 @@ export default function DeviceControls({
         : 'Đã lưu trạng thái thiết bị.');
     } catch (error) {
       setSaveMessage(`Không lưu được trạng thái thiết bị vào Firestore: ${error.message}`);
+    }
+  };
+
+  const seedDeviceSampleData = async () => {
+    setIsSeeding(true);
+    setSaveMessage('');
+    try {
+      const result = await seedSampleData('devices');
+      setSaveMessage(`Đã lưu ${result.items.devices.length} dữ liệu mẫu thiết bị vào Firestore.`);
+    } catch (error) {
+      setSaveMessage(`Không tạo được dữ liệu mẫu thiết bị: ${error.message}`);
+    } finally {
+      setIsSeeding(false);
     }
   };
 
@@ -107,9 +103,20 @@ export default function DeviceControls({
             <h1 className="text-2xl font-bold text-white">Điều khiển thiết bị</h1>
             <p className="mt-1 text-sm text-slate-400">Theo dõi trạng thái và điều khiển thiết bị trong chuồng</p>
           </div>
-          <div className="inline-flex items-center gap-2 self-start rounded-xl border border-slate-700/60 bg-[#172033] px-3 py-2 text-xs text-slate-300">
-            <ToggleLeft className="h-4 w-4 text-emerald-300" />
-            {sortedRules.filter((rule) => rule.enabled).length} luật đang hoạt động
+          <div className="flex flex-wrap items-center gap-2 self-start">
+            <button
+              type="button"
+              onClick={seedDeviceSampleData}
+              disabled={isSeeding}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-4 text-sm font-semibold text-cyan-300 transition hover:bg-cyan-500/20 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <Database className="h-4 w-4" />
+              {isSeeding ? 'Đang tạo dữ liệu mẫu...' : 'Tạo dữ liệu mẫu thiết bị'}
+            </button>
+            <div className="inline-flex items-center gap-2 rounded-xl border border-slate-700/60 bg-[#172033] px-3 py-2 text-xs text-slate-300">
+              <ToggleLeft className="h-4 w-4 text-emerald-300" />
+              {sortedRules.filter((rule) => rule.enabled).length} luật đang hoạt động
+            </div>
           </div>
         </header>
 
@@ -127,14 +134,6 @@ export default function DeviceControls({
             rules={rules}
             onPersist={persistDevice}
             powerControl={{ value: fanPower, onChange: onFanPowerChange }}
-            relayControl={{
-              enabled: fanRelayOn,
-              onChange: (enabled) => handleRelayChange({
-                id: 'FAN_RELAY_01',
-                name: 'Nguồn MOSFET quạt',
-                setEnabled: setFanRelayOn
-              }, enabled)
-            }}
           />
           <DeviceCard
             title="Đèn sưởi hồng ngoại"
@@ -149,40 +148,6 @@ export default function DeviceControls({
             rules={rules}
             onPersist={persistDevice}
             powerControl={{ value: heaterPower, onChange: onHeaterPowerChange }}
-            relayControl={{
-              enabled: heaterRelayOn,
-              onChange: (enabled) => handleRelayChange({
-                id: 'HEATER_RELAY_01',
-                name: 'Nguồn MOSFET đèn sưởi',
-                setEnabled: setHeaterRelayOn
-              }, enabled)
-            }}
-          />
-          <DeviceCard
-            title="Máy bơm phun sương làm mát"
-            subtitle="Làm mát chuồng nuôi"
-            icon={Wind}
-            accent="blue"
-            enabled={mistOn}
-            onChange={setMistOn}
-            stateText={mistOn ? 'Đang bật' : 'Đang tắt'}
-            detail="Điều khiển theo luật cảm biến"
-            deviceIds={['MIST_01']}
-            rules={rules}
-            onPersist={persistDevice}
-          />
-          <DeviceCard
-            title="Hệ thống chiếu sáng LED"
-            subtitle="Chiếu sáng chuồng nuôi"
-            icon={Lightbulb}
-            accent="amber"
-            enabled={lightOn}
-            onChange={setLightOn}
-            stateText={lightOn ? 'Đang bật' : 'Đang tắt'}
-            detail="Điều khiển theo luật cảm biến hoặc lịch"
-            deviceIds={['LIGHT_01']}
-            rules={rules}
-            onPersist={persistDevice}
           />
           <DeviceCard
             title="Mô-tơ cửa gió tự động"
@@ -200,38 +165,24 @@ export default function DeviceControls({
               onChange: (power) => persistDevice(onWindowPositionChange(power))
             }}
           />
-          <DeviceCard
-            title="Máng cho ăn tự động"
-            subtitle="Xả cám theo thời lượng"
-            icon={Utensils}
-            accent="amber"
-            enabled={feederOn}
-            stateText={feederOn ? 'Đang bật' : 'Đang tắt'}
-            detail="Điều khiển theo lịch hoặc quy tắc tự động"
-            deviceIds={['FEEDER_01']}
-            rules={rules}
-            onPersist={persistDevice}
-            actionOptions={FEED_DURATION_OPTIONS}
-            selectedActionValue={selectedFeedDuration}
-            onActionSelect={(value) => {
-              setSelectedFeedDuration(value);
-              setFeedSelectionError('');
-            }}
-            actionDisabled={feedDispensing}
-            onToggle={(nextEnabled) => {
-              if (nextEnabled) {
-                const option = FEED_DURATION_OPTIONS.find(({ seconds }) => String(seconds) === selectedFeedDuration);
-                if (!option) {
-                  setFeedSelectionError('Vui lòng chọn thời lượng trước khi bật xả cám.');
-                  return;
-                }
-                onDispenseFeed(option.seconds, option.amountKg);
-                return;
+          <MosfetPowerCard
+            relays={[
+              {
+                id: 'FAN_RELAY_01',
+                name: 'Nguồn MOSFET quạt',
+                label: 'Quạt hút thông gió',
+                enabled: fanRelayOn,
+                setEnabled: setFanRelayOn
+              },
+              {
+                id: 'HEATER_RELAY_01',
+                name: 'Nguồn MOSFET đèn sưởi',
+                label: 'Đèn sưởi hồng ngoại',
+                enabled: heaterRelayOn,
+                setEnabled: setHeaterRelayOn
               }
-
-              onStopDispenseFeed();
-            }}
-            actionStatus={feedSelectionError || feedMessage}
+            ]}
+            onChange={handleRelayChange}
           />
         </section>
         {saveMessage && <p role="status" className="-mt-4 text-xs text-slate-400">{saveMessage}</p>}
@@ -320,7 +271,7 @@ export default function DeviceControls({
   );
 }
 
-function DeviceCard({ title, subtitle, icon: Icon, accent, enabled, onChange, onToggle, stateText, detail, deviceIds, rules, onPersist, actionOptions, selectedActionValue, onActionSelect, actionDisabled, actionStatus, positionControl, powerControl, relayControl }) {
+function DeviceCard({ title, subtitle, icon: Icon, accent, enabled, onChange, stateText, detail, deviceIds, rules, onPersist, positionControl, powerControl }) {
   const accents = {
     cyan: 'border-cyan-500/20 bg-cyan-500/10 text-cyan-300',
     blue: 'border-blue-500/20 bg-blue-500/10 text-blue-300',
@@ -355,10 +306,6 @@ function DeviceCard({ title, subtitle, icon: Icon, accent, enabled, onChange, on
         ) : <label className="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center" title={`Bật/tắt ${title}`}>
           <input type="checkbox" className="peer sr-only" checked={enabled} onChange={(event) => {
             const nextEnabled = event.target.checked;
-            if (onToggle) {
-              onToggle(nextEnabled);
-              return;
-            }
             onChange(nextEnabled);
             onPersist({
               id: deviceIds[0], deviceId: deviceIds[0], name: title, category: subtitle,
@@ -371,27 +318,6 @@ function DeviceCard({ title, subtitle, icon: Icon, accent, enabled, onChange, on
           <span className="absolute left-1 h-4 w-4 rounded-full bg-white shadow transition-transform peer-checked:translate-x-5" />
         </label>}
       </div>
-      {relayControl && (
-        <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-slate-700/70 bg-slate-950/50 px-3 py-3">
-          <div>
-            <p className="text-xs font-semibold text-slate-200">Nguồn MOSFET 12V</p>
-            <p className="mt-1 text-[11px] text-slate-400">
-              {relayControl.enabled ? 'Đang cấp nguồn' : 'Đang ngắt nguồn'}
-            </p>
-          </div>
-          <label className="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center" title={`Bật/tắt nguồn MOSFET ${title}`}>
-            <input
-              type="checkbox"
-              className="peer sr-only"
-              checked={relayControl.enabled}
-              onChange={(event) => relayControl.onChange(event.target.checked)}
-              aria-label={`Bật/tắt nguồn MOSFET ${title}`}
-            />
-            <span className="absolute inset-0 rounded-full bg-slate-700 transition peer-checked:bg-emerald-600 peer-focus-visible:ring-2 peer-focus-visible:ring-emerald-400 peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-[#1e293b]" />
-            <span className="absolute left-1 h-4 w-4 rounded-full bg-white shadow transition-transform peer-checked:translate-x-5" />
-          </label>
-        </div>
-      )}
       {positionControl && (
         <fieldset className="mt-4">
           <legend className="mb-2 text-xs font-semibold text-slate-300">Độ mở cửa gió</legend>
@@ -436,29 +362,6 @@ function DeviceCard({ title, subtitle, icon: Icon, accent, enabled, onChange, on
           </div>
         </fieldset>
       )}
-      {actionOptions && (
-        <div className="mt-4 space-y-2">
-          <label htmlFor="feed-duration" className="block text-xs font-semibold text-slate-300">Thời lượng xả cám</label>
-          <select
-            id="feed-duration"
-            value={selectedActionValue}
-            disabled={actionDisabled}
-            onChange={(event) => {
-              onActionSelect(event.target.value);
-            }}
-            className="min-h-10 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100 outline-none transition focus:border-amber-500 focus:ring-2 focus:ring-amber-500/30 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <option value="" disabled>{actionDisabled ? 'Đang xả cám...' : 'Chọn thời lượng xả cám'}</option>
-            {actionOptions.map(({ seconds, amountKg }) => (
-              <option key={seconds} value={seconds}>
-                {seconds} giây (ước tính {amountKg} kg)
-              </option>
-            ))}
-          </select>
-          <p className="text-[11px] text-slate-500">Ước tính theo 0,1 kg/giây; lượng thực tế có thể chênh lệch.</p>
-          {actionStatus && <p role="status" className="text-xs text-amber-300">{actionStatus}</p>}
-        </div>
-      )}
       <div className="mt-5 space-y-3 rounded-xl border border-slate-800 bg-slate-950/50 p-3">
         <div className="flex items-center justify-between gap-3 text-xs">
           <span className="text-slate-400">Trạng thái</span>
@@ -470,6 +373,48 @@ function DeviceCard({ title, subtitle, icon: Icon, accent, enabled, onChange, on
         </div>
         {attachedRules.length > 0 && <p className="flex items-center gap-1.5 border-t border-slate-800 pt-2 text-[11px] text-slate-500"><Clock3 className="h-3 w-3" /> {attachedRules.length} quy tắc liên kết</p>}
       </div>
+    </article>
+  );
+}
+
+function MosfetPowerCard({ relays, onChange }) {
+  return (
+    <article className="flex min-h-48 flex-col rounded-2xl border border-slate-700/60 bg-[#1e293b] p-5 shadow-lg">
+      <div className="flex items-start gap-3">
+        <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-2.5 text-emerald-300">
+          <ToggleLeft className="h-5 w-5" />
+        </div>
+        <div className="min-w-0">
+          <h2 className="font-semibold text-white">Nguồn MOSFET 12V</h2>
+          <p className="mt-0.5 text-xs text-slate-400">Cấp nguồn riêng cho từng thiết bị</p>
+        </div>
+      </div>
+      <div className="mt-4 space-y-2">
+        {relays.map((relay) => (
+          <div key={relay.id} className="flex items-center justify-between gap-3 rounded-xl border border-slate-700/70 bg-slate-950/50 px-3 py-3">
+            <div className="min-w-0">
+              <p className="truncate text-xs font-semibold text-slate-200">{relay.label}</p>
+              <p className="mt-1 text-[11px] text-slate-400">
+                {relay.enabled ? 'Đang cấp nguồn 12V' : 'Đang ngắt nguồn'}
+              </p>
+            </div>
+            <label className="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center" title={`Bật/tắt nguồn MOSFET ${relay.label}`}>
+              <input
+                type="checkbox"
+                className="peer sr-only"
+                checked={relay.enabled}
+                onChange={(event) => onChange(relay, event.target.checked)}
+                aria-label={`Bật/tắt nguồn MOSFET ${relay.label}`}
+              />
+              <span className="absolute inset-0 rounded-full bg-slate-700 transition peer-checked:bg-emerald-600 peer-focus-visible:ring-2 peer-focus-visible:ring-emerald-400 peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-[#1e293b]" />
+              <span className="absolute left-1 h-4 w-4 rounded-full bg-white shadow transition-transform peer-checked:translate-x-5" />
+            </label>
+          </div>
+        ))}
+      </div>
+      <p className="mt-auto pt-3 text-[11px] text-slate-400">
+        Ngắt nguồn 12V sẽ dừng thiết bị tương ứng, kể cả khi PWM vẫn đang bật.
+      </p>
     </article>
   );
 }

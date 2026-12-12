@@ -77,9 +77,14 @@ must remain on and both servers must keep running.
    reload once if needed. When available, the page also shows a
    **Cài ứng dụng** button.
 
-Allow Node.js/Vite through Windows Firewall on the **Private** network if
-prompted. The server private key is in the ignored `.certs` directory; do not
-share that directory. The CA's private key remains in the current Windows
-user's certificate store. If the LAN IP changes, rerun the certificate setup
-with the new IP. The existing root certificate is reused; reinstall it only if
-the setup creates a new root CA.
+On the first run, `npm run dev:mobile` asks for administrator access to add a
+Windows Firewall rule that allows Vite on ports 5173-5193 from the local
+subnet. The rule applies only to the **Private** network profile. If Windows
+does not classify the Wi-Fi network as Private, change the network profile to
+Private before using the phone.
+
+The server private key is in the ignored `.certs` directory; do not share that
+directory. The CA's private key remains in the current Windows user's
+certificate store. If the LAN IP changes, rerun the certificate setup with the
+new IP. The existing root certificate is reused; reinstall it only if the setup
+creates a new root CA.

@@ -1,21 +1,192 @@
 
     import { useState, useEffect, useMemo, useCallback } from 'react';
     import ToastContainer from './ToastContainer.jsx';
-    import { fetchCollection, removeRecord, saveRecord, sendTestEmail as requestTestEmail } from '../src/api.js';
+    import {
+      API_ROOT,
+      fetchCollection,
+      fetchVapidPublicKey,
+      removePushSubscription,
+      removeRecord,
+      savePushSubscription,
+      saveRecord
+    } from '../src/api.js';
+    import { requestLandscapeForCamera, unlockCameraOrientation } from '../src/cameraOrientation.js';
+
+    function resolveNotificationImage(imageUrl) {
+      if (!imageUrl) return null;
+      if (/^https?:\/\//i.test(imageUrl)) return imageUrl;
+      if (imageUrl.startsWith('/api/')) {
+        return `${API_ROOT}${imageUrl.slice(4)}`;
+      }
+      return imageUrl;
+    }
+
+    function getNotificationTimestamp(item) {
+      if (typeof item.createdAt === 'number') {
+        return item.createdAt * 1000;
+      }
+      if (typeof item.createdAt === 'string') {
+        const createdAt = Date.parse(item.createdAt);
+        if (!Number.isNaN(createdAt)) return createdAt;
+      }
+
+      const timestamp = item.timestamp;
+      if (typeof timestamp === 'string') {
+        const match = timestamp.match(
+          /^(\d{1,2}):(\d{2})\s+-\s+(\d{1,2})\/(\d{1,2})\/(\d{4})$/
+        );
+        if (match) {
+          const [, hour, minute, day, month, year] = match;
+          return new Date(
+            Number(year),
+            Number(month) - 1,
+            Number(day),
+            Number(hour),
+            Number(minute)
+          ).getTime();
+        }
+      }
+      return 0;
+    }
+
+    function base64UrlToUint8Array(value) {
+      const padding = '='.repeat((4 - (value.length % 4)) % 4);
+      const base64 = (value + padding).replace(/-/g, '+').replace(/_/g, '/');
+      const raw = window.atob(base64);
+      return Uint8Array.from([...raw].map((character) => character.charCodeAt(0)));
+    }
+
+    function PushNotificationSetup() {
+      const [permission, setPermission] = useState(
+        'Notification' in window ? Notification.permission : 'unsupported'
+      );
+      const [subscribed, setSubscribed] = useState(false);
+      const [loading, setLoading] = useState(true);
+      const [message, setMessage] = useState('');
+
+      useEffect(() => {
+        let active = true;
+        const loadSubscription = async () => {
+          if (
+            !('serviceWorker' in navigator)
+            || !('PushManager' in window)
+            || !('Notification' in window)
+          ) {
+            if (active) {
+              setPermission('unsupported');
+              setLoading(false);
+            }
+            return;
+          }
+
+          try {
+            const registration = await navigator.serviceWorker.ready;
+            const subscription = await registration.pushManager.getSubscription();
+            if (active) setSubscribed(Boolean(subscription));
+          } catch (error) {
+            if (active) setMessage(`Không kiểm tra được trạng thái thông báo: ${error.message}`);
+          } finally {
+            if (active) setLoading(false);
+          }
+        };
+        loadSubscription();
+        return () => {
+          active = false;
+        };
+      }, []);
+
+      const enablePush = async () => {
+        setLoading(true);
+        setMessage('');
+        try {
+          const nextPermission = await Notification.requestPermission();
+          setPermission(nextPermission);
+          if (nextPermission !== 'granted') {
+            setMessage('Bạn cần cấp quyền thông báo trong trình duyệt.');
+            return;
+          }
+
+          const registration = await navigator.serviceWorker.ready;
+          let subscription = await registration.pushManager.getSubscription();
+          if (!subscription) {
+            const { publicKey } = await fetchVapidPublicKey();
+            subscription = await registration.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: base64UrlToUint8Array(publicKey),
+            });
+          }
+          await savePushSubscription(subscription.toJSON());
+          setSubscribed(true);
+          setMessage('Đã bật thông báo đẩy cho PWA.');
+        } catch (error) {
+          setMessage(`Không bật được thông báo đẩy: ${error.message}`);
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      const disablePush = async () => {
+        setLoading(true);
+        setMessage('');
+        try {
+          const registration = await navigator.serviceWorker.ready;
+          const subscription = await registration.pushManager.getSubscription();
+          if (subscription) {
+            await removePushSubscription(subscription.endpoint);
+            await subscription.unsubscribe();
+          }
+          setSubscribed(false);
+          setMessage('Đã tắt thông báo đẩy.');
+        } catch (error) {
+          setMessage(`Không tắt được thông báo đẩy: ${error.message}`);
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      if (permission === 'unsupported') {
+        return null;
+      }
+
+      return (
+        <section className="flex flex-col gap-3 rounded-2xl border border-emerald-500/20 bg-emerald-500/10 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h3 className="text-sm font-semibold text-emerald-200">
+              <i className="fa-solid fa-bell mr-2"></i>Thông báo đẩy PWA
+            </h3>
+            <p className="mt-1 text-xs text-slate-300">
+              Nhận thông báo ngay cả khi app không còn mở.
+            </p>
+            {message && <p role="status" className="mt-2 text-xs text-slate-300">{message}</p>}
+          </div>
+          <button
+            type="button"
+            onClick={subscribed ? disablePush : enablePush}
+            disabled={loading || (!subscribed && permission === 'denied')}
+            className="min-h-11 shrink-0 rounded-lg bg-emerald-500 px-4 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {loading
+              ? 'Đang xử lý...'
+              : subscribed
+                ? 'Tắt thông báo đẩy'
+                : permission === 'denied'
+                  ? 'Cần cấp quyền trong trình duyệt'
+                  : 'Bật thông báo đẩy'}
+          </button>
+        </section>
+      );
+    }
 
     export default function NotificationCenter() {
       const [notifications, setNotifications] = useState([]);
       const [currentTab, setCurrentTab] = useState('all');
       const [searchQuery, setSearchQuery] = useState('');
+      const [timeFilter, setTimeFilter] = useState('all');
       
       const [selectedAiItem, setSelectedAiItem] = useState(null);
       const [showClearConfirmModal, setShowClearConfirmModal] = useState(false);
       const [toasts, setToasts] = useState([]);
       const [storageMessage, setStorageMessage] = useState('');
-      const [pushMessage, setPushMessage] = useState('');
-      const [isSendingTestNotification, setIsSendingTestNotification] = useState(false);
-      const [emailMessage, setEmailMessage] = useState('');
-      const [isSendingTestEmail, setIsSendingTestEmail] = useState(false);
 
       useEffect(() => {
         let active = true;
@@ -57,93 +228,6 @@
         setToasts((currentToasts) => currentToasts.filter((toast) => toast.toastId !== toastId));
       };
 
-      const sendTestNotification = async () => {
-        const isIosDevice = /iPad|iPhone|iPod/.test(navigator.userAgent)
-          || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-        const isAndroidDevice = /Android/i.test(navigator.userAgent);
-        const isStandalone = navigator.standalone === true
-          || window.matchMedia('(display-mode: standalone)').matches;
-
-        if (isIosDevice && !isStandalone) {
-          setPushMessage('Trên iPhone/iPad, đây phải là PWA chứ không phải dấu trang: mở bằng Safari → Chia sẻ → Thêm vào Màn hình chính (bật “Mở dưới dạng ứng dụng web” nếu có), rồi mở biểu tượng mới. Yêu cầu iOS/iPadOS 16.4+ và HTTPS.');
-          return;
-        }
-
-        if (!window.isSecureContext) {
-          setPushMessage('Thông báo cần kết nối HTTPS bảo mật. Trên điện thoại, hãy mở địa chỉ HTTPS và cài đặt/tin cậy chứng chỉ của máy chủ.');
-          return;
-        }
-
-        if (!('Notification' in window)) {
-          setPushMessage('Trình duyệt này không hỗ trợ thông báo web. Hãy thử mở ứng dụng bằng Chrome trên Android.');
-          return;
-        }
-
-        if (!('serviceWorker' in navigator)) {
-          setPushMessage('Trình duyệt này không hỗ trợ service worker cần thiết để hiển thị thông báo. Hãy thử Chrome trên Android.');
-          return;
-        }
-
-        setIsSendingTestNotification(true);
-        setPushMessage('');
-        try {
-          let permission = Notification.permission;
-          if (permission === 'default') {
-            permission = await Notification.requestPermission();
-          }
-
-          if (permission !== 'granted') {
-            if (permission === 'denied') {
-              setPushMessage(isAndroidDevice
-                ? 'Quyền thông báo đang bị chặn. Trong Chrome, mở Cài đặt trang web → Thông báo và cho phép; đồng thời kiểm tra Cài đặt Android → Ứng dụng → Chrome/Poultry AI → Thông báo.'
-                : 'Quyền thông báo đang bị chặn trong cài đặt trình duyệt hoặc thiết bị. Hãy bật lại quyền thông báo cho ứng dụng.');
-            } else {
-              setPushMessage('Bạn chưa cấp quyền thông báo cho ứng dụng.');
-            }
-            return;
-          }
-
-          const title = 'Cảnh báo môi trường chuồng nuôi';
-          const options = {
-            body: 'Nhiệt độ đang ở mức 32°C. Vui lòng kiểm tra hệ thống quạt thông gió.',
-            tag: 'chicken-care-test-notification'
-          };
-          const existingRegistration = await navigator.serviceWorker.getRegistration();
-          if (!existingRegistration) {
-            setPushMessage('Chưa tìm thấy service worker. Hãy mở ứng dụng qua HTTPS và chạy chế độ PWA trên điện thoại (npm run dev:mobile), sau đó tải lại trang.');
-            return;
-          }
-
-          const registration = await navigator.serviceWorker.ready;
-          if (!registration.active) {
-            setPushMessage('Service worker chưa hoạt động. Hãy tải lại trang; nếu vẫn lỗi, xóa dữ liệu trang web trong trình duyệt rồi mở lại ứng dụng.');
-            return;
-          }
-
-          await registration.showNotification(title, options);
-          setPushMessage('Đã gửi thông báo thử đến thiết bị.');
-        } catch (error) {
-          console.error('Could not send test notification', error);
-          const detail = error instanceof Error ? ` (${error.message})` : '';
-          setPushMessage(`Không thể hiển thị thông báo. Hãy kiểm tra quyền thông báo của trình duyệt/ứng dụng trong cài đặt thiết bị${detail}`);
-        } finally {
-          setIsSendingTestNotification(false);
-        }
-      };
-
-      const sendTestEmail = async () => {
-        setIsSendingTestEmail(true);
-        setEmailMessage('');
-        try {
-          const result = await requestTestEmail();
-          setEmailMessage(result.message || 'Đã gửi email thử.');
-        } catch (error) {
-          setEmailMessage(error.message || 'Không thể gửi email thử.');
-        } finally {
-          setIsSendingTestEmail(false);
-        }
-      };
-
       const toggleRead = (id) => {
         const updated = notifications.find((item) => item.id === id);
         if (!updated) return;
@@ -176,8 +260,25 @@
       };
 
       const filteredNotifications = useMemo(() => {
+        const now = new Date();
+        const startOfToday = new Date(
+          now.getFullYear(),
+          now.getMonth(),
+          now.getDate()
+        ).getTime();
+        const dayMilliseconds = 24 * 60 * 60 * 1000;
+        const timeFilterStartsAt = {
+          today: startOfToday,
+          '7days': startOfToday - 6 * dayMilliseconds,
+          '30days': startOfToday - 29 * dayMilliseconds,
+        };
+
         return notifications.filter(item => {
           if (currentTab !== 'all' && item.category !== currentTab) return false;
+          if (timeFilter !== 'all') {
+            const timestamp = getNotificationTimestamp(item);
+            if (timestamp < timeFilterStartsAt[timeFilter]) return false;
+          }
           if (searchQuery.trim() !== '') {
             const query = searchQuery.toLowerCase().trim();
             const matchTitle = item.title.toLowerCase().includes(query);
@@ -186,8 +287,10 @@
             if (!matchTitle && !matchSub && !matchDesc) return false;
           }
           return true;
-        });
-      }, [notifications, currentTab, searchQuery]);
+        }).sort((left, right) =>
+          getNotificationTimestamp(right) - getNotificationTimestamp(left)
+        );
+      }, [notifications, currentTab, searchQuery, timeFilter]);
 
       const stats = useMemo(() => {
         return {
@@ -205,10 +308,10 @@
 
           <ToastContainer toasts={toasts} onDismiss={dismissToast} />
 
-          {/* Main Content Area */}
+          {/* Nội dung chính */}
           <main className="page-gutters mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6">
 
-            {/* Title Header & Stat Cards */}
+            {/* Tiêu đề và thẻ thống kê */}
             <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
               <div>
                 <h2 className="text-2xl font-bold text-white tracking-tight flex items-center gap-3">
@@ -219,36 +322,16 @@
                   Theo dõi nhật ký vận hành thiết bị, cảnh báo chỉ số môi trường và phát hiện hành vi AI.
                 </p>
               </div>
-              <div className="flex w-full flex-col gap-2 sm:flex-row md:w-auto">
-                <button
-                  type="button"
-                  onClick={sendTestNotification}
-                  disabled={isSendingTestNotification}
-                  className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 shadow-md transition hover:bg-emerald-400 disabled:cursor-wait disabled:opacity-60 md:w-auto"
-                >
-                  <i className="fa-solid fa-paper-plane"></i>
-                  {isSendingTestNotification ? 'Đang gửi...' : 'Gửi thông báo thử'}
-                </button>
-                <button
-                  type="button"
-                  onClick={sendTestEmail}
-                  disabled={isSendingTestEmail}
-                  className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-sky-400/40 bg-sky-500/10 px-4 py-2.5 text-sm font-semibold text-sky-200 shadow-md transition hover:bg-sky-500/20 disabled:cursor-wait disabled:opacity-60 md:w-auto"
-                >
-                  <i className="fa-solid fa-envelope"></i>
-                  {isSendingTestEmail ? 'Đang gửi email...' : 'Gửi email thử'}
-                </button>
-              </div>
             </div>
 
-            {pushMessage && <p role="status" className="max-w-full break-words text-xs text-emerald-300">{pushMessage}</p>}
-            {emailMessage && <p role="status" className="max-w-full break-words text-xs text-sky-300">{emailMessage}</p>}
             {storageMessage && <p role="status" className="max-w-full break-words text-xs text-slate-400">{storageMessage}</p>}
 
-            {/* Filter & Tab Controls Panel */}
+            <PushNotificationSetup />
+
+            {/* Bộ lọc và tab */}
             <div className="flex flex-col gap-4 rounded-2xl border border-slate-700/60 bg-[#1e293b] p-4 shadow-lg">
               
-              {/* Category Tabs */}
+              {/* Tab danh mục */}
               <div className="flex flex-col items-stretch justify-between gap-3 border-b border-slate-800 pb-3 sm:flex-row sm:items-center">
                 <div role="group" aria-label="Các loại thông báo" className="grid w-full grid-cols-2 gap-2 rounded-xl border border-slate-700/60 bg-slate-950/70 p-1.5 sm:flex sm:flex-1 sm:flex-wrap">
                   <button
@@ -320,7 +403,7 @@
                   </button>
                 </div>
 
-                {/* Bulk Actions */}
+                {/* Thao tác hàng loạt */}
                 <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
                   <button
                     onClick={() => setShowClearConfirmModal(true)}
@@ -332,7 +415,7 @@
                 </div>
               </div>
 
-              {/* Search */}
+              {/* Tìm kiếm */}
               <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
                 <div className="relative w-full sm:w-80">
                   <i className="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-sm"></i>
@@ -345,10 +428,24 @@
                   />
                 </div>
 
+                <label className="flex w-full items-center gap-2 sm:w-auto">
+                  <span className="shrink-0 text-xs text-slate-400">Thời gian:</span>
+                  <select
+                    value={timeFilter}
+                    onChange={(event) => setTimeFilter(event.target.value)}
+                    className="min-h-11 w-full rounded-xl border border-slate-700/60 bg-slate-950/70 px-3 text-xs text-slate-200 transition focus:border-emerald-500/60 focus:outline-none sm:w-40 sm:text-sm"
+                    aria-label="Lọc thông báo theo thời gian"
+                  >
+                    <option value="all">Tất cả</option>
+                    <option value="today">Hôm nay</option>
+                    <option value="7days">7 ngày qua</option>
+                    <option value="30days">30 ngày qua</option>
+                  </select>
+                </label>
               </div>
             </div>
 
-            {/* Notification Cards List */}
+            {/* Danh sách thông báo */}
             {filteredNotifications.length > 0 ? (
               <div className="flex min-h-[350px] flex-col gap-3">
                 {filteredNotifications.map(item => (
@@ -372,7 +469,7 @@
 
           </main>
 
-          {/* AI Snapshot Detail Modal */}
+          {/* Hộp thoại chi tiết AI */}
           {selectedAiItem && (
             <AiSnapshotModal
               item={selectedAiItem}
@@ -388,7 +485,7 @@
             />
           )}
 
-          {/* Clear All Confirmation Dialog */}
+          {/* Hộp thoại xác nhận xóa */}
           {showClearConfirmModal && (
             <ConfirmDialog
               title="Xác nhận xóa tất cả"
@@ -524,18 +621,150 @@
     }
 
     function AiSnapshotModal({ item, onClose, onConfirm }) {
+      const [isExpanded, setIsExpanded] = useState(false);
+      const [zoom, setZoom] = useState(1);
+      const [needsManualLandscape, setNeedsManualLandscape] = useState(false);
+      const imageUrl = resolveNotificationImage(item.imageUrl);
+
       useEffect(() => {
         const handleKeyDown = (event) => {
-          if (event.key === 'Escape') onClose();
+          if (event.key === 'Escape') {
+            if (isExpanded) {
+              setIsExpanded(false);
+              setZoom(1);
+              setNeedsManualLandscape(false);
+              unlockCameraOrientation();
+            } else {
+              onClose();
+            }
+          }
         };
 
         document.addEventListener('keydown', handleKeyDown);
+        const previousRootOverflow = document.documentElement.style.overflow;
         document.body.style.overflow = 'hidden';
+        document.documentElement.style.overflow = 'hidden';
         return () => {
           document.removeEventListener('keydown', handleKeyDown);
           document.body.style.overflow = '';
+          document.documentElement.style.overflow = previousRootOverflow;
         };
-      }, [onClose]);
+      }, [isExpanded, onClose]);
+
+      const handleClose = () => {
+        setIsExpanded(false);
+        setZoom(1);
+        setNeedsManualLandscape(false);
+        unlockCameraOrientation();
+        onClose();
+      };
+
+      const openExpanded = async () => {
+        setIsExpanded(true);
+        setNeedsManualLandscape(await requestLandscapeForCamera());
+      };
+
+      const closeExpanded = () => {
+        setIsExpanded(false);
+        setZoom(1);
+        setNeedsManualLandscape(false);
+        unlockCameraOrientation();
+      };
+
+      if (isExpanded) {
+        return (
+          <div className="fixed inset-0 z-[70] flex h-[100dvh] w-screen items-center justify-center overflow-hidden bg-black">
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-label="Ảnh AI toàn màn hình"
+              className="relative flex h-full w-full flex-col overflow-hidden bg-black shadow-2xl lg:rounded-2xl lg:border lg:border-slate-700 lg:bg-[#172033]"
+            >
+              <header className="hidden flex-wrap items-center justify-between gap-3 border-b border-slate-700/60 px-4 py-3 sm:px-5 lg:flex">
+                <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                  <i className="fa-solid fa-brain text-emerald-400"></i>
+                  {item.title}
+                </div>
+                <div className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 p-1">
+                  <button
+                    type="button"
+                    title="Thu nhỏ"
+                    aria-label="Thu nhỏ ảnh"
+                    disabled={zoom <= 1}
+                    onClick={() => setZoom((value) => Math.max(1, Number((value - 0.25).toFixed(2))))}
+                    className="rounded p-2 text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    <i className="fa-solid fa-magnifying-glass-minus"></i>
+                  </button>
+                  <span className="min-w-12 text-center text-xs font-mono text-emerald-300">{Math.round(zoom * 100)}%</span>
+                  <button
+                    type="button"
+                    title="Phóng to"
+                    aria-label="Phóng to ảnh"
+                    disabled={zoom >= 3}
+                    onClick={() => setZoom((value) => Math.min(3, Number((value + 0.25).toFixed(2))))}
+                    className="rounded p-2 text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    <i className="fa-solid fa-magnifying-glass-plus"></i>
+                  </button>
+                  <button
+                    type="button"
+                    title="Đặt lại"
+                    aria-label="Đặt lại thu phóng"
+                    onClick={() => setZoom(1)}
+                    className="rounded border-l border-slate-700 p-2 text-slate-400 hover:bg-slate-800 hover:text-white"
+                  >
+                    <i className="fa-solid fa-rotate-left"></i>
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeExpanded}
+                  className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800"
+                >
+                  Đóng
+                </button>
+              </header>
+
+              <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black p-0 lg:bg-slate-950 lg:p-2">
+                <div
+                  className="relative h-full w-full shrink-0 overflow-hidden lg:rounded-xl lg:border lg:border-slate-700"
+                  style={{ transform: `scale(${zoom})` }}
+                >
+                  {imageUrl ? (
+                    <img
+                      src={imageUrl}
+                      alt={`Ảnh AI toàn màn hình: ${item.title}`}
+                      className="absolute inset-0 h-full w-full object-contain"
+                    />
+                  ) : (
+                    <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-500">
+                      Không có ảnh phát hiện
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={closeExpanded}
+                aria-label="Đóng ảnh AI toàn màn hình"
+                className="absolute right-3 top-[calc(env(safe-area-inset-top)+0.75rem)] z-20 flex h-11 w-11 items-center justify-center rounded-full border border-white/20 bg-slate-950/70 text-white shadow-lg backdrop-blur lg:hidden"
+              >
+                <i className="fa-solid fa-xmark"></i>
+              </button>
+
+              {needsManualLandscape && (
+                <p className="absolute inset-x-0 bottom-5 z-20 flex justify-center px-4 landscape:hidden">
+                  <span className="rounded-full border border-white/20 bg-slate-950/75 px-4 py-2 text-center text-xs font-medium text-white shadow-lg backdrop-blur">
+                    Xoay điện thoại ngang để xem ảnh rõ hơn
+                  </span>
+                </p>
+              )}
+            </section>
+          </div>
+        );
+      }
 
       return (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4" role="presentation">
@@ -552,7 +781,7 @@
                 </div>
               </div>
               <button
-                onClick={onClose}
+                onClick={handleClose}
                 aria-label="Đóng cửa sổ ảnh AI"
                 className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-slate-300 transition hover:bg-slate-700 hover:text-white"
               >
@@ -562,22 +791,32 @@
 
             <div className="p-4 sm:p-6 overflow-y-auto flex flex-col gap-4">
               <div className="relative mx-auto aspect-[4/3] w-full max-w-[560px] overflow-hidden rounded-xl border border-slate-700/60 bg-black">
-                <img
-                  src={item.imageUrl || 'https://images.unsplash.com/photo-1548550023-2bdb3c5beed7?auto=format&fit=crop&w=800&q=80'}
-                  alt={`Ảnh AI: ${item.title}`}
-                  className="absolute inset-0 w-full h-full object-contain"
-                />
-                
-                <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-                  <rect x="25" y="30" width="35" height="40" fill="rgba(34, 197, 94, 0.15)" stroke="#22c55e" strokeWidth="2" strokeDasharray="4,2" />
-                  <text x="26" y="28" fill="#ffffff" fontSize="4" fontWeight="bold">
-                    Phát hiện [{item.confidence || '95.0%'}]
-                  </text>
-                </svg>
+                {imageUrl ? (
+                  <img
+                    src={imageUrl}
+                    alt={`Ảnh AI: ${item.title}`}
+                    className="absolute inset-0 w-full h-full cursor-zoom-in object-contain"
+                    onClick={openExpanded}
+                  />
+                ) : (
+                  <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-500">
+                    Không có ảnh phát hiện
+                  </div>
+                )}
 
+                {imageUrl && (
+                  <button
+                    type="button"
+                    onClick={openExpanded}
+                    title="Phóng to ảnh"
+                    aria-label="Phóng to ảnh AI"
+                    className="absolute bottom-3 right-3 flex h-11 w-11 items-center justify-center rounded-lg border border-slate-600 bg-slate-900/90 text-slate-200 transition hover:bg-slate-800 hover:text-emerald-300"
+                  >
+                    <i className="fa-solid fa-expand"></i>
+                  </button>
+                )}
                 <div className="absolute bottom-3 left-3 flex items-center gap-3 rounded-lg border border-slate-700/60 bg-slate-950/80 px-3 py-1.5 text-xs text-slate-300 backdrop-blur-md">
                   <span className="flex items-center gap-1.5"><i className="fa-regular fa-clock text-emerald-400"></i> {item.timestamp}</span>
-                  <span className="flex items-center gap-1.5"><i className="fa-solid fa-crosshair text-emerald-400"></i> Độ chính xác: <b className="text-emerald-400">{item.confidence || '95.0%'}</b></span>
                 </div>
               </div>
 
@@ -602,7 +841,7 @@
               <span className="text-xs text-slate-500">Mã: <code className="text-slate-400">{item.id}</code></span>
               <div className="flex items-center justify-end gap-2">
                 <button
-                  onClick={onClose}
+                  onClick={handleClose}
                   className="min-h-11 px-4 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
                 >
                   Đóng
