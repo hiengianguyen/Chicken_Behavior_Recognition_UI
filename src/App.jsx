@@ -3,7 +3,8 @@ import {
   Bird, AlertTriangle, Thermometer, Droplets, Wind,
   CheckCircle, ShieldCheck, AlertCircle, Video, Maximize, 
   LineChart as LineChartIcon, Bell, UserMinus, CheckCircle2, Sliders,
-  X, Menu, ZoomIn, ZoomOut, RotateCcw, Power, LayoutDashboard, Eye, Zap, Workflow, Flame
+  X, Menu, ZoomIn, ZoomOut, RotateCcw, Power, LayoutDashboard, Eye, Zap, Workflow, Flame,
+  Circle, Square
 } from 'lucide-react';
 import { 
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer 
@@ -14,7 +15,7 @@ import AutomationRules from '../AI_UI/AutomationRules.jsx';
 import DeviceControls from '../AI_UI/DeviceControls.jsx';
 import AIChickenAnalysis from '../AI_UI/AIChickenAnalysis.jsx';
 import { DEVICE_CATALOG } from '../AI_UI/deviceCatalog.js';
-import { API_ROOT, fetchCollection, saveRecord, silenceFireAlarm } from './api.js';
+import { API_ROOT, fetchCollection, removeRecord, saveRecord, silenceFireAlarm } from './api.js';
 import { requestLandscapeForCamera, unlockCameraOrientation } from './cameraOrientation.js';
 import { getChickenStats } from './chickenStats.js';
 
@@ -46,6 +47,30 @@ function appendChartSample(previous, sample, timestamp) {
       })
     }
   ];
+}
+
+function createSampleChartData() {
+  const samples = [
+    { temp: 27.6, humidity: 68, gas: 14 },
+    { temp: 28.2, humidity: 70, gas: 16 },
+    { temp: 29.1, humidity: 72, gas: 15 },
+    { temp: 28.7, humidity: 69, gas: 18 },
+    { temp: 30.2, humidity: 71, gas: 17 },
+    { temp: 29.6, humidity: 70, gas: 19 }
+  ];
+  const now = Math.floor(Date.now() / 1000);
+
+  return samples.map((sample, index) => {
+    const timestamp = now - (samples.length - index - 1) * CHART_SAMPLE_INTERVAL_SECONDS;
+    return {
+      ...sample,
+      timestamp,
+      time: new Date(timestamp * 1000).toLocaleTimeString('vi-VN', {
+        hour: '2-digit',
+        minute: '2-digit'
+      })
+    };
+  });
 }
 
 function areValidSensorThresholds(thresholds) {
@@ -228,18 +253,42 @@ const latestDataUrl = `${API_ROOT}/latest-data`;
 const inferenceStatusUrl = `${API_ROOT}/status`;
 const sensorDataUrl = `${API_ROOT}/sensor`;
 
+function getRecordingMimeType() {
+  const mimeTypes = [
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+    'video/mp4'
+  ];
+
+  return mimeTypes.find((mimeType) => MediaRecorder.isTypeSupported(mimeType)) || '';
+}
+
+function formatRecordingDuration(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  const remainingSeconds = seconds % 60;
+  return `${String(minutes).padStart(2, '0')}:${String(remainingSeconds).padStart(2, '0')}`;
+}
+
 export default function App() {
   const [time, setTime] = useState(new Date());
   const lastSensorSampleId = useRef(null);
-  const fireDetectedRef = useRef(false);
+  const fireAlarmActiveRef = useRef(false);
   const fireAlarmSilencePendingRef = useRef(false);
   const deviceRecordsRef = useRef(new Map());
   const pendingAutomationRef = useRef(new Map());
   const automationConditionStatesRef = useRef(new Map());
-  const [activePage, setActivePage] = useState('dashboard');
+  const requestedPage = new URLSearchParams(window.location.search).get('page');
+  const [activePage, setActivePage] = useState(
+    ['dashboard', 'notifications', 'power', 'automation', 'devices', 'ai-analysis'].includes(requestedPage)
+      ? requestedPage
+      : 'dashboard'
+  );
   const [chartData, setChartData] = useState([]);
   const [logs, setLogs] = useState([]);
   const [logView, setLogView] = useState('cards');
+  const [isClearingLogHistory, setIsClearingLogHistory] = useState(false);
+  const [logHistoryError, setLogHistoryError] = useState('');
   const [automationRules, setAutomationRules] = useState([]);
   const [flockData, setFlockData] = useState(null);
   const [inferenceStatus, setInferenceStatus] = useState({
@@ -249,10 +298,23 @@ export default function App() {
   });
   const [devicesLoaded, setDevicesLoaded] = useState(false);
   
-  // Camera Modal & Zoom State
+  // Trạng thái cửa sổ camera và thu phóng
   const [isCameraExpanded, setIsCameraExpanded] = useState(false);
   const [zoomLevel, setZoomLevel] = useState(1);
   const [cameraNeedsManualLandscape, setCameraNeedsManualLandscape] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingDuration, setRecordingDuration] = useState(0);
+  const [recordingError, setRecordingError] = useState(null);
+  const [recordingStatus, setRecordingStatus] = useState('');
+  const streamImageRef = useRef(null);
+  const recordingCanvasRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
+  const recordingStreamRef = useRef(null);
+  const recordingChunksRef = useRef([]);
+  const recordingAnimationFrameRef = useRef(null);
+  const recordingTimerRef = useRef(null);
+  const recordingStartedAtRef = useRef(0);
+  const recordingUrlRef = useRef(null);
 
   useEffect(() => {
     if (!isCameraExpanded) return undefined;
@@ -267,18 +329,174 @@ export default function App() {
     };
   }, [isCameraExpanded]);
 
-  // Custom Information Modal State
+  // Trạng thái hộp thoại thông tin
   const [infoModal, setInfoModal] = useState({
     isOpen: false,
     title: '',
     message: '',
-    type: 'info' // 'info' | 'success' | 'warning' | 'danger'
+    type: 'info' // Loại thông báo
   });
 
-  // Zoom control handlers
+  // Xử lý thu phóng
   const handleZoomIn = () => setZoomLevel(prev => Math.min(Number((prev + 0.25).toFixed(2)), 3));
   const handleZoomOut = () => setZoomLevel(prev => Math.max(Number((prev - 0.25).toFixed(2)), 1));
   const handleResetZoom = () => setZoomLevel(1);
+
+  const stopRecording = () => {
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    if (recordingAnimationFrameRef.current) {
+      cancelAnimationFrame(recordingAnimationFrameRef.current);
+      recordingAnimationFrameRef.current = null;
+    }
+
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      recorder.stop();
+    }
+    setIsRecording(false);
+  };
+
+  const startRecording = () => {
+    setRecordingError(null);
+    setRecordingStatus('');
+
+    if (typeof MediaRecorder === 'undefined') {
+      setRecordingError('Trình duyệt này không hỗ trợ ghi video.');
+      return;
+    }
+
+    const image = streamImageRef.current;
+    const canvas = recordingCanvasRef.current;
+    if (!image || !canvas || typeof canvas.captureStream !== 'function') {
+      setRecordingError('Không thể khởi tạo bộ ghi video.');
+      return;
+    }
+
+    const context = canvas.getContext('2d', { alpha: false });
+    if (!context) {
+      setRecordingError('Không thể khởi tạo bộ ghi video.');
+      return;
+    }
+
+    canvas.width = image.naturalWidth || 1280;
+    canvas.height = image.naturalHeight || 720;
+    context.fillStyle = '#000';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+
+    const stream = canvas.captureStream(30);
+    const mimeType = getRecordingMimeType();
+    let recorder;
+
+    try {
+      recorder = new MediaRecorder(stream, mimeType ? { mimeType } : {});
+    } catch (error) {
+      stream.getTracks().forEach((track) => track.stop());
+      setRecordingError('Không thể khởi tạo bộ ghi video.');
+      return;
+    }
+
+    recordingChunksRef.current = [];
+    recordingStreamRef.current = stream;
+    mediaRecorderRef.current = recorder;
+
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) recordingChunksRef.current.push(event.data);
+    };
+
+    recorder.onerror = () => {
+      setRecordingError('Đã xảy ra lỗi khi ghi video.');
+      stopRecording();
+      stream.getTracks().forEach((track) => track.stop());
+    };
+
+    recorder.onstop = () => {
+      const chunks = recordingChunksRef.current;
+      const blob = new Blob(chunks, { type: recorder.mimeType || 'video/webm' });
+      stream.getTracks().forEach((track) => track.stop());
+      recordingStreamRef.current = null;
+      mediaRecorderRef.current = null;
+      setIsRecording(false);
+
+      if (blob.size === 0) {
+        setRecordingError('Không có dữ liệu video để xuất.');
+        return;
+      }
+
+      if (recordingUrlRef.current) {
+        URL.revokeObjectURL(recordingUrlRef.current);
+      }
+
+      const url = URL.createObjectURL(blob);
+      const extension = blob.type.includes('mp4') ? 'mp4' : 'webm';
+      const filename = `camera-ai-${new Date().toISOString().replace(/[:.]/g, '-')}.${extension}`;
+      const downloadLink = document.createElement('a');
+      downloadLink.href = url;
+      downloadLink.download = filename;
+      downloadLink.style.display = 'none';
+      document.body.appendChild(downloadLink);
+      downloadLink.click();
+      downloadLink.remove();
+      recordingUrlRef.current = url;
+      setRecordingStatus('Đã xuất video và tải xuống.');
+      window.setTimeout(() => {
+        URL.revokeObjectURL(url);
+        if (recordingUrlRef.current === url) recordingUrlRef.current = null;
+      }, 1000);
+    };
+
+    const drawFrame = () => {
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      if (image.complete && image.naturalWidth > 0) {
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      }
+      recordingAnimationFrameRef.current = requestAnimationFrame(drawFrame);
+    };
+
+    try {
+      recorder.start(1000);
+      drawFrame();
+      recordingStartedAtRef.current = Date.now();
+      setRecordingDuration(0);
+      setIsRecording(true);
+      recordingTimerRef.current = window.setInterval(() => {
+        setRecordingDuration(Math.floor((Date.now() - recordingStartedAtRef.current) / 1000));
+      }, 250);
+    } catch (error) {
+      if (recordingAnimationFrameRef.current) {
+        cancelAnimationFrame(recordingAnimationFrameRef.current);
+        recordingAnimationFrameRef.current = null;
+      }
+      stream.getTracks().forEach((track) => track.stop());
+      recordingStreamRef.current = null;
+      mediaRecorderRef.current = null;
+      setRecordingError('Không thể bắt đầu ghi video.');
+    }
+  };
+
+  const toggleRecording = () => {
+    if (mediaRecorderRef.current?.state === 'recording') {
+      stopRecording();
+    } else {
+      startRecording();
+    }
+  };
+
+  useEffect(() => () => {
+    if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
+    if (recordingAnimationFrameRef.current) cancelAnimationFrame(recordingAnimationFrameRef.current);
+
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      recorder.onstop = null;
+      recorder.stop();
+    }
+    recordingStreamRef.current?.getTracks().forEach((track) => track.stop());
+    if (recordingUrlRef.current) URL.revokeObjectURL(recordingUrlRef.current);
+  }, []);
+
   const openCameraModal = async () => {
     setIsCameraExpanded(true);
     setCameraNeedsManualLandscape(await requestLandscapeForCamera());
@@ -294,6 +512,23 @@ export default function App() {
     setInfoModal(prev => ({ ...prev, isOpen: false }));
   };
 
+  const clearLogHistory = async () => {
+    const logIds = logs.map((log) => log.id).filter(Boolean);
+    if (!logIds.length) return;
+
+    setIsClearingLogHistory(true);
+    setLogHistoryError('');
+    try {
+      await Promise.all(logIds.map((id) => removeRecord('notifications', id)));
+      setLogs([]);
+    } catch (error) {
+      console.error('Could not clear dashboard notification history', error);
+      setLogHistoryError('Không thể xóa lịch sử. Vui lòng thử lại.');
+    } finally {
+      setIsClearingLogHistory(false);
+    }
+  };
+
   const setDeviceState = (deviceId, enabled) => {
     const stateSetters = {
       FAN_01: setFanOn,
@@ -301,9 +536,6 @@ export default function App() {
       WINDOW_01: (isEnabled) => setWindowPercent(isEnabled ? 100 : 0),
       HEATER_01: setHeaterOn,
       HEATER_RELAY_01: setHeaterRelayOn,
-      MIST_01: setMistOn,
-      LIGHT_01: setLightOn,
-      FEEDER_01: setFeederOn
     };
     stateSetters[deviceId]?.(enabled);
   };
@@ -356,7 +588,7 @@ export default function App() {
     return nextRecord;
   };
 
-  // Sensors State
+  // Trạng thái cảm biến
   const [sensors, setSensors] = useState(null);
   const [fireDetected, setFireDetected] = useState(null);
   const [fireAlarmSilenced, setFireAlarmSilenced] = useState(false);
@@ -369,7 +601,7 @@ export default function App() {
   const [isThresholdEditorOpen, setIsThresholdEditorOpen] = useState(false);
   const [thresholdSaveState, setThresholdSaveState] = useState('idle');
   
-  // Actuators State
+  // Trạng thái thiết bị
   const [fanOn, setFanOn] = useState(false);
   const [fanPower, setFanPower] = useState(0);
   const [fanRelayOn, setFanRelayOn] = useState(false);
@@ -377,15 +609,8 @@ export default function App() {
   const [heaterOn, setHeaterOn] = useState(false);
   const [heaterPower, setHeaterPower] = useState(0);
   const [heaterRelayOn, setHeaterRelayOn] = useState(false);
-  const [mistOn, setMistOn] = useState(false);
-  const [lightOn, setLightOn] = useState(false);
-  const [feederOn, setFeederOn] = useState(false);
-  const [feedDispensing, setFeedDispensing] = useState(false);
-  const [feedMessage, setFeedMessage] = useState(null);
-  const feedTimerRef = useRef(null);
-  const feedSaveQueueRef = useRef(Promise.resolve());
   
-  // Hazard State
+  // Trạng thái nguy hiểm
   const [hazard, setHazard] = useState(null);
 
   useEffect(() => {
@@ -581,8 +806,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (fireDetected === null) return;
-    if (fireDetected) {
+    if (fireAlarmActive) {
       setHazard({
         type: 'FIRE',
         title: 'CẢNH BÁO PHÁT HIỆN LỬA!',
@@ -592,23 +816,13 @@ export default function App() {
       return;
     }
 
-    setFireAlarmSilenced(false);
-    setFireAlarmActive(false);
-    setFireAlarmSilencePending(false);
-    fireAlarmSilencePendingRef.current = false;
-    setFireAlarmSilenceError('');
     setHazard((current) => current?.type === 'FIRE' ? null : current);
-  }, [fireDetected]);
+  }, [fireAlarmActive]);
 
   useEffect(() => {
-    if (fireDetected === null) {
-      fireDetectedRef.current = false;
-      return;
-    }
-
-    const wasFireDetected = fireDetectedRef.current;
-    fireDetectedRef.current = fireDetected;
-    if (!fireDetected || wasFireDetected) return;
+    const wasFireAlarmActive = fireAlarmActiveRef.current;
+    fireAlarmActiveRef.current = fireAlarmActive;
+    if (!fireAlarmActive || wasFireAlarmActive) return;
 
     const notification = {
       id: `FIRE-${Date.now()}`,
@@ -625,7 +839,7 @@ export default function App() {
     saveRecord('notifications', notification.id, notification)
       .then(() => setLogs((current) => [mapNotificationToLog(notification), ...current]))
       .catch((error) => console.error('Could not save fire alert notification', error));
-  }, [fireDetected]);
+  }, [fireAlarmActive]);
 
   useEffect(() => {
     let isMounted = true;
@@ -661,9 +875,6 @@ export default function App() {
         if (byId.has('HEATER_RELAY_01')) {
           setHeaterRelayOn(Boolean(byId.get('HEATER_RELAY_01').enabled));
         }
-        if (byId.has('MIST_01')) setMistOn(Boolean(byId.get('MIST_01').enabled));
-        if (byId.has('LIGHT_01')) setLightOn(Boolean(byId.get('LIGHT_01').enabled));
-        if (byId.has('FEEDER_01')) setFeederOn(Boolean(byId.get('FEEDER_01').enabled));
       })
       .catch(() => {})
       .finally(() => {
@@ -867,16 +1078,6 @@ export default function App() {
     });
   }, [sensors, automationRules, devicesLoaded, time]);
 
-  // Clear feed message automatically after 3 seconds
-  useEffect(() => {
-    if (feedMessage) {
-      const timer = setTimeout(() => setFeedMessage(null), 3000);
-      return () => clearTimeout(timer);
-    }
-  }, [feedMessage]);
-
-  useEffect(() => () => clearTimeout(feedTimerRef.current), []);
-
   const addLog = (type, location, severity, severityBg, action, status, statusColor) => {
     const notification = {
       id: `SIM-${Date.now()}`,
@@ -909,7 +1110,7 @@ export default function App() {
       'Tự động Bật Quạt & Mở Cửa', 'Cần xử lý', 'text-red-400 font-semibold'
     );
     
-    // Update chart
+    // Cập nhật biểu đồ
     setChartData((current) => appendChartSample(
       current,
       { ...(sensors || {}), gas: 48 },
@@ -928,15 +1129,26 @@ export default function App() {
     addLog(
       'Báo động Quá nhiệt', 'Cảm biến T-01', 
       'Cao', 'bg-red-500/20 text-red-300', 
-      'Bật quạt & Phun sương', 'Cần xử lý', 'text-red-400 font-semibold'
+      'Bật quạt', 'Cần xử lý', 'text-red-400 font-semibold'
     );
 
-    // Update chart
+    // Cập nhật biểu đồ
     setChartData((current) => appendChartSample(
       current,
       { ...(sensors || {}), temp: 35.8 },
       Date.now() / 1000
     ));
+  };
+
+  const loadSampleData = () => {
+    const sampleData = createSampleChartData();
+    const latestSample = sampleData[sampleData.length - 1];
+    setSensors({
+      temp: latestSample.temp,
+      humidity: latestSample.humidity,
+      gas: latestSample.gas
+    });
+    setChartData(sampleData);
   };
 
   const resetSimulations = () => {
@@ -964,67 +1176,6 @@ export default function App() {
     }
   };
   
-  const persistFeederState = (enabled, extra = {}) => {
-    const existingRecord = deviceRecordsRef.current.get('FEEDER_01') || {};
-    const nextRecord = {
-      ...existingRecord,
-      ...extra,
-      id: 'FEEDER_01',
-      deviceId: 'FEEDER_01',
-      name: 'Máng cho ăn tự động',
-      category: 'Cho ăn',
-      enabled,
-      updatedAt: new Date().toISOString()
-    };
-    deviceRecordsRef.current.set('FEEDER_01', nextRecord);
-
-    const save = feedSaveQueueRef.current.then(async () => {
-      const result = await saveRecord('devices', 'FEEDER_01', nextRecord);
-      setDevices((current) => [
-        ...current.filter((device) => (device.deviceId || device.id) !== 'FEEDER_01'),
-        nextRecord
-      ]);
-      if (result.control_error) {
-        setFeedMessage(`Đã lưu trạng thái vào Firestore nhưng ESP32 chưa nhận lệnh: ${result.control_error}`);
-      }
-    }).catch((error) => {
-      setFeedMessage(`Không lưu được trạng thái máng cám vào Firestore: ${error.message}`);
-    });
-    feedSaveQueueRef.current = save;
-    return save;
-  };
-
-  const stopFeedDispensing = (completionMessage = 'Đã dừng xả cám.') => {
-    clearTimeout(feedTimerRef.current);
-    feedTimerRef.current = null;
-    handleManualDeviceChange('FEEDER_01', false);
-    setFeedDispensing(false);
-    setFeedMessage(completionMessage);
-    persistFeederState(false);
-  };
-
-  const dispenseFeed = (durationSeconds, estimatedAmountKg) => {
-    clearTimeout(feedTimerRef.current);
-    handleManualDeviceChange('FEEDER_01', true);
-    setFeedDispensing(true);
-    setFeedMessage(`Đang xả cám trong ${durationSeconds} giây (ước tính ${estimatedAmountKg} kg).`);
-    persistFeederState(true, {
-      feedCapacityPercent: 82,
-      lastDispensedAmountKg: estimatedAmountKg,
-      lastDispenseDurationSeconds: durationSeconds,
-      nextSchedule: '16:30'
-    });
-    setInfoModal({
-      isOpen: true,
-      title: 'Hệ Thống Cho Ăn Tự Động',
-      message: `Đang xả cám trong ${durationSeconds} giây, ước tính khoảng ${estimatedAmountKg} kg. Mô-tơ sẽ tự tắt khi hết thời gian.`,
-      type: 'success'
-    });
-    feedTimerRef.current = setTimeout(() => {
-      stopFeedDispensing(`Đã xả cám xong (ước tính ${estimatedAmountKg} kg).`);
-    }, durationSeconds * 1000);
-  };
-
   const chickenStats = getChickenStats(flockData);
   const detectedChickens = chickenStats.total;
   const standingCount = chickenStats.standing;
@@ -1076,7 +1227,7 @@ export default function App() {
   }
   if (activePage === 'devices') {
     return <PageShell activePage={activePage} onNavigate={setActivePage}>
-      <DeviceControls rules={automationRules} fanOn={fanOn} setFanOn={(enabled) => handleManualDeviceChange('FAN_01', enabled)} fanPower={fanPower} onFanPowerChange={(power) => handlePwmPowerChange('FAN_01', power)} fanRelayOn={fanRelayOn} setFanRelayOn={(enabled) => handleManualDeviceChange('FAN_RELAY_01', enabled)} windowPercent={windowPercent} onWindowPositionChange={handleWindowPositionChange} heaterOn={heaterOn} setHeaterOn={(enabled) => handleManualDeviceChange('HEATER_01', enabled)} heaterPower={heaterPower} onHeaterPowerChange={(power) => handlePwmPowerChange('HEATER_01', power)} heaterRelayOn={heaterRelayOn} setHeaterRelayOn={(enabled) => handleManualDeviceChange('HEATER_RELAY_01', enabled)} mistOn={mistOn} setMistOn={(enabled) => handleManualDeviceChange('MIST_01', enabled)} lightOn={lightOn} setLightOn={(enabled) => handleManualDeviceChange('LIGHT_01', enabled)} feederOn={feederOn} onDispenseFeed={dispenseFeed} onStopDispenseFeed={stopFeedDispensing} feedDispensing={feedDispensing} feedMessage={feedMessage} onNavigate={setActivePage} />
+      <DeviceControls rules={automationRules} fanOn={fanOn} setFanOn={(enabled) => handleManualDeviceChange('FAN_01', enabled)} fanPower={fanPower} onFanPowerChange={(power) => handlePwmPowerChange('FAN_01', power)} fanRelayOn={fanRelayOn} setFanRelayOn={(enabled) => handleManualDeviceChange('FAN_RELAY_01', enabled)} windowPercent={windowPercent} onWindowPositionChange={handleWindowPositionChange} heaterOn={heaterOn} setHeaterOn={(enabled) => handleManualDeviceChange('HEATER_01', enabled)} heaterPower={heaterPower} onHeaterPowerChange={(power) => handlePwmPowerChange('HEATER_01', power)} heaterRelayOn={heaterRelayOn} setHeaterRelayOn={(enabled) => handleManualDeviceChange('HEATER_RELAY_01', enabled)} onNavigate={setActivePage} />
     </PageShell>;
   }
   if (activePage === 'ai-analysis') {
@@ -1088,7 +1239,7 @@ export default function App() {
   return (
     <PageShell activePage={activePage} onNavigate={setActivePage}>
     <div className="bg-[#0f172a] text-slate-100 min-h-screen flex flex-col font-sans">
-      {/* Top Header */}
+      {/* Đầu trang */}
       <header className="hidden bg-[#1e293b]/80 backdrop-blur-md border-b border-slate-700/60 sticky top-0 z-50 md:block">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-16">
@@ -1128,7 +1279,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Container */}
+      {/* Khung chính */}
       <main className="page-gutters mx-auto w-full max-w-7xl flex-1 space-y-6">
         
         {hazard && (
@@ -1156,7 +1307,7 @@ export default function App() {
                 className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:bg-slate-600"
               >
                 {hazard.type === 'FIRE'
-                  ? fireAlarmSilencePending ? 'Đang chờ Arduino...' : fireAlarmSilenced ? 'Đã tắt còi' : fireAlarmActive ? 'Tắt Còi Báo' : 'Còi đang tắt'
+                  ? fireAlarmSilencePending ? 'Đang chờ ESP32...' : fireAlarmSilenced ? 'Đã tắt còi' : fireAlarmActive ? 'Tắt Còi Báo' : 'Còi đang tắt'
                   : 'Tắt Còi Báo'}
               </button>
               {hazard.type === 'FIRE' && fireAlarmSilenceError && (
@@ -1167,7 +1318,7 @@ export default function App() {
         )}
 
         <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-          {/* Temperature */}
+          {/* Nhiệt độ */}
           <div className="bg-[#1e293b] rounded-2xl p-4 sm:p-5 border border-slate-700/50 shadow-lg relative overflow-hidden">
             <div className="flex justify-between items-start">
               <div>
@@ -1198,7 +1349,7 @@ export default function App() {
             </div>
           </div>
 
-          {/* Humidity */}
+          {/* Độ ẩm */}
           <div className="bg-[#1e293b] rounded-2xl p-4 sm:p-5 border border-slate-700/50 shadow-lg relative overflow-hidden">
             <div className="flex justify-between items-start">
               <div>
@@ -1257,21 +1408,21 @@ export default function App() {
             </div>
           </div>
 
-          {/* Fire sensor */}
-          <div className={`relative overflow-hidden rounded-2xl border p-4 shadow-lg sm:p-5 ${fireDetected ? 'border-red-500 bg-red-950/50' : 'border-slate-700/50 bg-[#1e293b]'}`}>
+          {/* Cảm biến lửa */}
+          <div className={`relative overflow-hidden rounded-2xl border p-4 shadow-lg sm:p-5 ${fireDetected === null ? 'border-slate-700/50 bg-[#1e293b]' : fireAlarmActive ? 'border-red-500 bg-red-950/50' : 'border-slate-700/50 bg-[#1e293b]'}`}>
             <div className="flex items-start justify-between">
               <div>
                 <p className="text-xs font-medium text-slate-400">Cảm biến lửa</p>
-                <h3 className={`mt-1 text-xl font-bold sm:text-2xl ${fireDetected ? 'text-red-300' : 'text-white'}`}>
-                  {fireDetected === null ? 'Chưa có dữ liệu' : fireDetected ? 'PHÁT HIỆN LỬA' : 'An toàn'}
+                <h3 className={`mt-1 text-xl font-bold sm:text-2xl ${fireAlarmActive ? 'text-red-300' : 'text-white'}`}>
+                  {fireDetected === null ? 'Chưa có dữ liệu' : fireAlarmActive ? 'PHÁT HIỆN LỬA' : 'An toàn'}
                 </h3>
               </div>
-              <div className={`rounded-xl p-2.5 sm:p-3 ${fireDetected ? 'bg-red-500/20 text-red-400' : 'bg-emerald-500/10 text-emerald-400'}`}>
+              <div className={`rounded-xl p-2.5 sm:p-3 ${fireAlarmActive ? 'bg-red-500/20 text-red-400' : 'bg-emerald-500/10 text-emerald-400'}`}>
                 <Flame className="h-5 w-5 sm:h-6 sm:w-6" />
               </div>
             </div>
-            <div className={`mt-3 flex items-center text-xs font-semibold ${fireDetected === null ? 'text-slate-500' : fireDetected ? 'text-red-300' : 'text-emerald-400'}`}>
-              {fireDetected === null ? 'Chưa nhận được tín hiệu' : fireDetected ? 'Còi báo đang kích hoạt' : 'Không phát hiện lửa'}
+            <div className={`mt-3 flex items-center text-xs font-semibold ${fireDetected === null ? 'text-slate-500' : fireAlarmActive ? 'text-red-300' : 'text-emerald-400'}`}>
+              {fireDetected === null ? 'Chưa nhận được tín hiệu' : fireAlarmActive ? 'Còi báo đang kích hoạt' : 'Không phát hiện lửa'}
             </div>
           </div>
 
@@ -1320,7 +1471,7 @@ export default function App() {
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           
-          {/* Left: Camera Video Stream */}
+          {/* Luồng camera bên trái */}
           <div className="lg:col-span-7 bg-[#1e293b] rounded-2xl border border-slate-700/50 p-5 shadow-lg flex flex-col">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center space-x-2">
@@ -1332,11 +1483,23 @@ export default function App() {
                   <span className={`w-2 h-2 rounded-full ${inferenceStatus.has_frame && inferenceStatus.running ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`}></span>
                   {inferenceStatus.has_frame && inferenceStatus.running ? 'LIVE' : 'ĐANG KẾT NỐI'}
                 </span>
+                <button
+                  type="button"
+                  onClick={toggleRecording}
+                  aria-pressed={isRecording}
+                  title={isRecording ? 'Dừng quay video' : 'Quay video luồng camera'}
+                  className={`flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-semibold transition ${isRecording ? 'border-red-500/50 bg-red-500/20 text-red-300 hover:bg-red-500/30' : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'}`}
+                >
+                  {isRecording ? <Square className="h-3.5 w-3.5 fill-current" /> : <Circle className="h-3.5 w-3.5 fill-current" />}
+                  {isRecording ? `Dừng ${formatRecordingDuration(recordingDuration)}` : 'Quay video'}
+                </button>
               </div>
             </div>
 
             <div className="relative bg-slate-950 rounded-xl aspect-video overflow-hidden border border-slate-800 flex items-center justify-center group">
               <img
+                ref={streamImageRef}
+                crossOrigin="anonymous"
                 src={videoStreamUrl}
                 alt="Luồng camera trực tiếp đã được AI phân tích"
                 className="absolute inset-0 w-full h-full object-cover"
@@ -1361,6 +1524,13 @@ export default function App() {
                 </button>
               </div>
             </div>
+
+            {(recordingError || recordingStatus) && (
+              <p aria-live="polite" className={`mt-3 text-xs ${recordingError ? 'text-red-400' : 'text-emerald-400'}`}>
+                {recordingError || recordingStatus}
+              </p>
+            )}
+            <canvas ref={recordingCanvasRef} className="hidden" aria-hidden="true" />
 
             <div className="grid grid-cols-2 gap-2 mt-4 text-center sm:grid-cols-4">
               <div className="bg-slate-800/50 p-2.5 rounded-xl border border-slate-700/50">
@@ -1390,7 +1560,7 @@ export default function App() {
             </div>
           </div>
 
-          {/* Right: Dynamic Recharts */}
+          {/* Biểu đồ bên phải */}
           <div className="lg:col-span-5 bg-[#1e293b] rounded-2xl border border-slate-700/50 p-5 shadow-lg flex flex-col justify-between">
             <div className="flex items-center justify-between mb-2">
               <div className="flex items-center space-x-2">
@@ -1467,9 +1637,20 @@ export default function App() {
                   Bảng
                 </button>
               </div>
-              <button type="button" className="min-h-9 px-2 text-xs text-emerald-400 hover:underline">Xóa lịch sử</button>
+              <button
+                type="button"
+                onClick={clearLogHistory}
+                disabled={isClearingLogHistory || logs.length === 0}
+                className="min-h-9 rounded-lg border border-red-500/40 bg-red-500/15 px-3 text-xs font-semibold text-red-300 transition hover:bg-red-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {isClearingLogHistory ? 'Đang xóa...' : 'Xóa lịch sử'}
+              </button>
             </div>
           </div>
+
+          {logHistoryError && (
+            <p role="alert" className="mb-3 text-xs text-red-400">{logHistoryError}</p>
+          )}
 
           {logs.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-700 bg-slate-900/40 px-4 py-10 text-center text-sm text-slate-500">
@@ -1554,12 +1735,15 @@ export default function App() {
           )}
         </div>
 
-        {/* Demostration Simulation Toolset */}
+        {/* Công cụ mô phỏng */}
         <div className="bg-slate-900 border border-dashed border-slate-700 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
           <span className="text-xs font-semibold text-slate-400 flex items-center gap-1.5">
             <Sliders className="w-4 h-4" /> MÔ PHỎNG SỰ CỐ DÀNH CHO DEMO:
           </span>
           <div className="flex flex-wrap gap-2">
+            <button onClick={loadSampleData} className="px-3 py-1.5 bg-blue-500/20 hover:bg-blue-500/30 text-blue-300 border border-blue-500/40 rounded-lg text-xs transition">
+              📊 Dữ Liệu Mẫu
+            </button>
             <button onClick={triggerGasAlert} className="px-3 py-1.5 bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/40 rounded-lg text-xs transition">
               🔥 Rò Rỉ Gas / Khói
             </button>
@@ -1573,12 +1757,12 @@ export default function App() {
         </div>
 
         {}
-        {/* Modal Camera Phóng To & Thu Phóng Chi Tiết */}
+        {/* Cửa sổ camera phóng to */}
         {isCameraExpanded && (
           <div className="!mt-0 fixed inset-0 z-[70] flex h-[100dvh] w-screen items-center justify-center overflow-hidden bg-black p-0 backdrop-blur-md animate-fadeIn sm:p-2">
             <div role="dialog" aria-modal="true" aria-label="Camera AI giám sát mở rộng" className="relative flex h-full w-full flex-col overflow-hidden bg-black shadow-2xl lg:max-h-[98vh] lg:max-w-[98vw] lg:rounded-2xl lg:border lg:border-slate-700/80 lg:bg-[#1e293b]">
               
-              {/* Modal Header */}
+              {/* Đầu cửa sổ */}
               <div className="hidden items-center justify-between border-b border-slate-700/80 bg-slate-900/90 px-5 py-4 lg:flex">
                 <div className="flex items-center space-x-3">
                   <div className="p-2 bg-emerald-500/20 text-emerald-400 rounded-xl">
@@ -1595,7 +1779,7 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Toolbar Controls */}
+                {/* Thanh công cụ */}
                 <div className="flex items-center space-x-2">
                   <div className="flex items-center bg-slate-800 rounded-lg border border-slate-700 p-1 text-xs">
                     <button 
@@ -1633,16 +1817,28 @@ export default function App() {
                   >
                     <X className="w-5 h-5" />
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={toggleRecording}
+                    aria-pressed={isRecording}
+                    title={isRecording ? 'Dừng quay video' : 'Quay video luồng camera'}
+                    className={`flex min-h-10 items-center gap-2 rounded-lg border px-3 text-xs font-semibold transition ${isRecording ? 'border-red-500/50 bg-red-500/20 text-red-300 hover:bg-red-500/30' : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'}`}
+                  >
+                    {isRecording ? <Square className="h-4 w-4 fill-current" /> : <Circle className="h-4 w-4 fill-current" />}
+                    {isRecording ? `Dừng ${formatRecordingDuration(recordingDuration)}` : 'Quay video'}
+                  </button>
                 </div>
               </div>
 
-              {/* Modal Stream Body with Dynamic Zoom Transform */}
+              {/* Nội dung luồng camera */}
               <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black p-0 lg:min-h-[480px] lg:overflow-auto lg:bg-slate-950 lg:p-3">
                 <div 
                   className="relative h-full w-full overflow-hidden shadow-2xl transition-transform duration-200 ease-out origin-center lg:h-auto lg:max-w-[96vw] lg:aspect-video lg:rounded-xl lg:border lg:border-slate-800"
                   style={{ transform: `scale(${zoomLevel})` }}
                 >
                   <img
+                    crossOrigin="anonymous"
                     src={videoStreamUrl}
                     alt="Luồng camera trực tiếp đã được AI phân tích"
                     className="absolute inset-0 h-full w-full object-contain"
@@ -1652,7 +1848,7 @@ export default function App() {
                       {inferenceStatus.last_error || (inferenceStatus.has_frame ? 'Luồng camera đã dừng.' : 'Đang khởi tạo camera và mô hình AI...')}
                     </div>
                   )}
-                  {/* Grid Overlay */}
+                  {/* Lưới nền */}
                   <div className="pointer-events-none absolute inset-0 hidden bg-gradient-to-t from-slate-950 via-transparent to-black/40 lg:block"></div>
                   <div className="pointer-events-none absolute inset-0 hidden bg-[radial-gradient(#334155_1px,transparent_1px)] opacity-30 [background-size:20px_20px] lg:block"></div>
 
@@ -1675,7 +1871,7 @@ export default function App() {
                 </p>
               )}
 
-              {/* Modal Footer Info Panel */}
+              {/* Thông tin cuối cửa sổ */}
               <div className="hidden flex-wrap items-center justify-between gap-3 border-t border-slate-700/80 bg-slate-900 px-5 py-3 text-xs text-slate-300 lg:flex">
                 <div className="flex items-center space-x-4">
                   <span className="flex items-center gap-1.5">
@@ -1696,7 +1892,7 @@ export default function App() {
           </div>
         )}
 
-        {/* Custom Interactive Information Modal (Hộp thoại thông báo tương tác) */}
+        {/* Hộp thoại thông tin tương tác */}
         {infoModal.isOpen && (
           <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
             <div className="bg-[#1e293b] border border-slate-700/80 rounded-2xl max-w-md w-full p-6 shadow-2xl relative flex flex-col items-center text-center transform transition-all scale-100">

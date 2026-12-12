@@ -16,7 +16,7 @@
     @apply px-2 py-4 sm:px-4 sm:py-6 lg:px-5;
   }
 
-  /* Custom pulse animations for critical alerts */
+  /* Hiệu ứng pulse cho cảnh báo quan trọng */
   @keyframes pulse-danger {
     0%, 100% {
       opacity: 1;

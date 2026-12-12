@@ -38,6 +38,12 @@ export function saveRecord(collection, id, record) {
   });
 }
 
+export function seedSampleData(collection) {
+  return requestJson(`/data/sample/${encodeURIComponent(collection)}`, {
+    method: 'POST'
+  });
+}
+
 export function removeRecord(collection, id) {
   return requestJson(`/data/${encodeURIComponent(collection)}/${encodeURIComponent(id)}`, {
     method: 'DELETE'
@@ -53,4 +59,22 @@ export function classifySensorNotification(sensor) {
 
 export function sendTestEmail() {
   return requestJson('/notifications/test-email', { method: 'POST' });
+}
+
+export function fetchVapidPublicKey() {
+  return requestJson('/push/vapid-public-key');
+}
+
+export function savePushSubscription(subscription) {
+  return requestJson('/push/subscriptions', {
+    method: 'POST',
+    body: JSON.stringify(subscription)
+  });
+}
+
+export function removePushSubscription(endpoint) {
+  return requestJson('/push/subscriptions', {
+    method: 'DELETE',
+    body: JSON.stringify({ endpoint })
+  });
 }
